@@ -30,6 +30,11 @@ namespace Holotape
 	// Build 173, Arli: "Companion Riding", on as it comes: whether a companion gets on behind her ([Ride] Passenger=0 in the ini takes the whole thing out)
 	bool CompanionRides();
 
+	// Build 179, Arli: "Mounting Animations", on as it comes: getting on seen as a movement (MountMove.h), and since build 181 getting off; off: at once, as up to build 178
+	bool MountAnimations();
+	// Build 180, Arli: "A single click button dismount option instead of the current hold"; holding as it comes (GetOffButton.h)
+	bool GetsOffOnPress();
+
 	std::string Described();  // all of them as they are now, for the log
 
 	// "Emergency Recovery": build 133, Arli's rule: once every 24 hours of the game's time, and only outdoors (the bike would stand behind a

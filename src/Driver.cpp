@@ -12,12 +12,14 @@
 #include "DoorTrack.h"
 #include "FootDown.h"
 #include "GameKeys.h"
+#include "GetOffButton.h"
 #include "Gunfire.h"
 #include "Headlight.h"
 #include "Holotape.h"
 #include "LookLimit.h"
 #include "MapMarker.h"
 #include "ModifyMenu.h"
+#include "MountMove.h"
 #include "Pieces.h"
 #include "Quest.h"
 #include "Passenger.h"
@@ -356,14 +358,33 @@ namespace Driver
 				double              since{ 0.0 };
 			} engineWater;
 			DoorTrack::Track  track;  // build 177: where this ride has just been, for a door that takes her (LeaveBikeAtDoor)
-			bool              activateArmed{ false };   // Activate was released since mounting
-			double            activateHeldSince{ -1.0 };
+			GetOffButton      getOff;  // Activate, held or clicked, gets her off (build 180: a file of its own)
 			std::uint32_t     activations{ 0 }, holstered{ 0 };
 			struct MountWait
 			{
 				bool   on{ false };
 				double since{ 0.0 };
 			} mountWait;  // build 89: her weapon going away before she gets on
+			struct Mounting
+			{
+				const MountMove::Move* move{ nullptr };  // one of the three; nullptr = she isn't getting on
+				MountMove::Ground      ground{};
+				float                  t{ 0.0f };
+				float                  legShort{ 0.0f }, armShort{ 0.0f };
+				int                    drawn{ 0 };
+				// build 181, getting off: t runs from the movement's length down to 0
+				bool                   off{ false };
+				const char*            why{ "" };
+				float                  rate{ 1.0f };
+				float                  spotZ{ 0.0f };   // m: the ground where she'll stand
+				bool                   looked{ false }, footDown{ false };
+				Vec3                   foot;            // the ball of the foot that is on the ground already, in the bike's model
+			} mount;  // build 179: getting on, seen as a movement (MountMove.h); build 181: and getting off
+			struct Stood
+			{
+				int  frames{ 0 };  // still to look at
+				Vec3 at[3];        // her hips and feet as the movement left them (units)
+			} stood;  // build 181, for the log only
 			Insert            insert;  // she's putting a core in
 			FirstPersonRide   fp;      // build 79: riding seen through her own eyes
 			// fusion core: the bike's own (present, charge) and the core node in the mesh
@@ -502,6 +523,13 @@ namespace Driver
 				bool                                              rootChecked{ false };
 				bool                                              fingers{ false };
 				std::array<RE::BSFlattenedBoneTree::FlattenedBone*, Rider::kBoneCount> flat{};  // the fingers and upper arm twists: their entry in the flattened bone tree (see PoseLocal)
+				struct Toe
+				{
+					RE::NiAVObject*                         node{ nullptr };
+					RE::BSFlattenedBoneTree::FlattenedBone* flat{ nullptr };
+					RE::NiTransform                         anim, written;
+					bool                                    haveWritten{ false };
+				} toes[2];  // build 179: her toe joints, left and right, written only while she gets on
 				float headYaw{ 0.0f };
 				int   restMode{ -1 };
 				float fingerGap[2]{};  // finger root to hand distance seen at the next update (units; ~2-9 = attached)  // rest table as stored (0) or transposed (1); -1 = not decided yet
@@ -2031,6 +2059,11 @@ namespace Driver
 		void UpdateHits(RE::TESObjectREFR* a_bike);
 		bool EngineRunning();
 		bool Inserting();
+		bool GettingOnOrOff() { return S().riding && S().mount.move; }  // builds 179 and 181: a movement of getting on or off is still running
+		bool GettingOff() { return GettingOnOrOff() && S().mount.off; }
+		bool StartGetOff(const char* a_why);
+		bool StartMountMove(const Vec3& a_her);
+		void UpdateMountMove(float a_dt);
 		void StopInsert(bool a_stopAnimation);
 		void PlaceInsertView(const RE::TESObjectREFR* a_ref);
 		void MoveCameraRoot(RE::NiNode* a_root, const RE::NiPoint3& a_to);
@@ -2609,7 +2642,7 @@ namespace Driver
 			kThere,   // where they sit: they land on their feet
 			kAsIs     // the game has put them somewhere else
 		};
-		void PassengerOff(const char* a_why, Off a_how);
+		void PassengerOff(const char* a_why, Off a_how, const Vec3* a_her = nullptr);
 		void ForgetPassenger(const char* a_why);
 		std::atomic<RE::Actor*> g_passenger{ nullptr };  // who the game is told not to update (UpdatedAskHook); only compared
 
@@ -2623,8 +2656,7 @@ namespace Driver
 				pc->DrawWeaponMagicHands(false);
 				REX::INFO("mount: weapon was drawn, holstering it");
 			}
-			s.activateArmed = false;
-			s.activateHeldSince = -1.0;
+			s.getOff = {};
 			GameKeys::Learn();       // build 152
 			TakeOffPhysicsStep();  // build 85: before anything puts her on the seat
 			s.riding = true;
@@ -2644,7 +2676,10 @@ namespace Driver
 			g_footSeatedAnswers.store(0, std::memory_order_relaxed);  // build 92: likewise
 			g_fadeAsks.store(0, std::memory_order_relaxed);           // build 99: likewise
 			g_fadeAsksInside.store(0, std::memory_order_relaxed);
-			TryInsertCore("getting on");  // a core goes in seen through her own eyes, from whichever view she is in
+			s.mount = {};
+			if (!StartMountMove(ToMetres(Player()->data.location))) {  // build 179: with the movement, once she sits
+				TryInsertCore("getting on");  // a core goes in seen through her own eyes, from whichever view she is in
+			}
 			s.cam = {};
 			s.awake = true;
 			s.restTime = 0.0f;
@@ -2733,7 +2768,8 @@ namespace Driver
 			GetOn();
 		}
 
-		void Dismount(const char* a_why)
+		// a_at: where she stands (build 181: where the movement of getting off has brought her); without it a free spot is looked for
+		void Dismount(const char* a_why, const Vec3* a_at = nullptr)
 		{
 			auto& s = S();
 			if (!s.riding) {
@@ -2751,7 +2787,10 @@ namespace Driver
 			}
 
 			Vec3 spot;
-			if (FindDismountSpot(spot)) {
+			if (a_at) {
+				Player()->SetPosition(ToGame(*a_at), true);
+				REX::INFO("dismounted ({}) where the movement ends, at ({:.1f}, {:.1f}, {:.1f}) m", a_why, a_at->x, a_at->y, a_at->z);
+			} else if (FindDismountSpot(spot)) {
 				Player()->SetPosition(ToGame(spot), true);
 				REX::INFO("dismounted ({}) beside the crate at ({:.1f}, {:.1f}, {:.1f}) m", a_why, spot.x, spot.y, spot.z);
 			} else {
@@ -3480,6 +3519,7 @@ namespace Driver
 				RE::SendHUDMessage::ShowHUDMessage("Motorcycle settings reloaded", nullptr, false, false);
 			}
 
+			UpdateMountMove(frameDt);  // build 179
 			// Activate on the bike (from the event sink): get on
 			if (s.mountRequested.exchange(false) && !s.riding && cfg.activateToRide && !s.waitingFor3D && CrateRef() &&
 				now - s.lastDismount > 0.75) {
@@ -3487,21 +3527,18 @@ namespace Driver
 				Mount();
 			}
 			UpdateMountWait();  // build 89
-			// hold Activate (the game's key for it, build 152, or the gamepad's A) while riding: get off, like leaving power armor. Up to build 151
+			// hold Activate (the game's key for it, build 152, or the gamepad's A) while riding: get off, like leaving power armor; or click it (build 180, the tape's
+			// "Getting Off", GetOffButton.h). Up to build 151
 			// a tap put a core in if the bike had none; nothing can be picked up while riding, so there never was one to put in (Arli)
-			if (s.riding && cfg.activateToRide) {
-				const bool held = keysAllowed && (GameKeys::Down(GameKeys::kActivate) || Platform::ReadPad().a);
-				if (!held) {
-					s.activateArmed = true;  // the press that got us on has to be let go first
-					s.activateHeldSince = -1.0;
-				} else if (s.activateArmed) {
-					if (s.activateHeldSince < 0.0) {
-						s.activateHeldSince = now;
-					} else if (now - s.activateHeldSince >= cfg.dismountHoldSec) {
-						s.activateArmed = false;
-						s.activateHeldSince = -1.0;
-						Tips::teller.Known(Tips::kGetOff);  // build 154: she knows
-						Dismount("held Activate");
+			if (s.riding && cfg.activateToRide && !GettingOnOrOff()) {
+				const bool press = Holotape::GetsOffOnPress();
+				const bool down = GameKeys::Down(GameKeys::kActivate) || Platform::ReadPad().a;
+				const bool held = down && s.getOff.since >= 0.0;
+				if (s.getOff.Look(down, keysAllowed, press, cfg.dismountHoldSec, now)) {
+					Tips::teller.Known(Tips::kGetOff);  // build 154: she knows
+					const char* how = held ? "held Activate" : "pressed Activate";
+					if (!StartGetOff(how)) {  // build 181
+						Dismount(how);
 					}
 				}
 			}
@@ -3619,7 +3656,7 @@ namespace Driver
 			int              steps = 0;
 			if (s.awake && ref->Get3D()) {
 				if (s.riding) {
-					input = ReadDriveInput(keysAllowed);
+					input = ReadDriveInput(keysAllowed && !GettingOnOrOff());
 					input.loose = s.dust.soft;
 					UpdateCore(frameDt, now, input);
 					const int bits = (input.throttle > 0.5f ? 1 : 0) | (input.brake > 0.5f ? 2 : 0) | (input.steer > 0.5f ? 4 : 0) | (input.steer < -0.5f ? 8 : 0);
@@ -4192,6 +4229,24 @@ namespace Driver
 				}
 			}
 			REX::INFO("Pip-Boy (reads only): its bone {}", pz.pipBone ? std::format("found in the bone tree, under {}", cfg.boneNames[Rider::kLFore3]) : std::string("NOT found in the bone tree"));
+			for (int side = 0; side < 2; ++side) {  // build 179: her toe joints; without them her feet stay stiff while she gets on
+				const int                parent = side == 0 ? Rider::kLFoot : Rider::kRFoot;
+				const RE::BSFixedString  name(side == 0 ? "LLeg_Toe1" : "RLeg_Toe1"), foot(cfg.boneNames[parent].c_str());
+				auto&                    toe = pz.toes[side];
+				for (int k = 0; tree && tree->bone && k < tree->boneCount && !toe.flat; ++k) {
+					auto& fb = tree->bone[k];
+					if (fb.name == name && fb.parent >= 0 && fb.parent < tree->boneCount && tree->bone[fb.parent].name == foot) {
+						toe.flat = &fb;
+					}
+				}
+				if (!toe.flat && !tree) {
+					toe.node = a_root->GetObjectByName(name);
+					if (toe.node && toe.node->parent != pz.bones[parent]) {
+						toe.node = nullptr;
+					}
+				}
+			}
+			REX::INFO("getting on: her toe joints {}", pz.toes[0].flat && pz.toes[1].flat ? "found in the bone tree" : pz.toes[0].node && pz.toes[1].node ? "found" : "NOT found, her feet stay stiff");
 			pz.fingers = fingerProblem.empty();
 			if (!pz.fingers) {
 				for (int i = Rider::kLF11; i < Rider::kBoneCount; ++i) {
@@ -4261,6 +4316,296 @@ namespace Driver
 			fH = fH.Length() > 1e-3f ? fH.Normalized() : Vec3{ 0, 1, 0 };
 			const Vec3 rH = VMath::Cross(fH, Z);
 			return Z * std::cos(pz.roll) + rH * std::sin(pz.roll) + fH * pz.rollPitch;
+		}
+
+		// ------------------------------------------------------------------ getting on, seen as a movement (build 179, MountMove.h)
+		// Arli: "If you are in first person, it cuts to show the animation, then back to first person", as the game does with power armor. For the game she
+		// is on the seat from the first moment, as always; her drawn body comes out of the movement until it has gone over into the riding pose. The bike stands
+		// still meanwhile, the engine is off, and the first core, a foot on the ground and the companion come after it. Ends with the ride, however that ends.
+
+		RE::NiTransform* ToeLocal(int a_side)
+		{
+			auto& toe = S().pose.toes[a_side];
+			return toe.flat ? toe.flat->node ? &toe.flat->node->local : &toe.flat->local : toe.node ? &toe.node->local : nullptr;
+		}
+
+		void PoseToes(const Mat3 (&a_turn)[2], float a_share)
+		{
+			for (int side = 0; side < 2; ++side) {
+				auto&      toe = S().pose.toes[side];
+				const auto local = ToeLocal(side);
+				if (!local) {
+					continue;
+				}
+				if (!toe.haveWritten || !SameTransform(*local, toe.written)) {
+					toe.anim = *local;  // the game has written it since
+				}
+				auto x = ToXf(toe.anim);
+				x.R = VMath::Slerp(Rider::ToQuat(x.R), Rider::ToQuat(a_turn[side]), a_share).ToMat3();
+				*local = FromXf(x, toe.anim);
+				toe.written = *local;
+				toe.haveWritten = true;
+			}
+		}
+
+		void GiveToesBack()
+		{
+			for (int side = 0; side < 2; ++side) {
+				auto& toe = S().pose.toes[side];
+				if (const auto local = toe.haveWritten ? ToeLocal(side) : nullptr; local && SameTransform(*local, toe.written)) {
+					*local = toe.anim;
+				}
+				toe.haveWritten = false;
+			}
+		}
+
+		// Build 181: the bike's model as it stands without the tilt of a stop (its mesh is drawn tipped then, FootDown.h)
+		Rider::Xf UprightBike(const RE::NiAVObject* a_root)
+		{
+			const auto& v = S().vehicle;
+			auto        x = ToXf(a_root->world);
+			if (v.StandTilt() != 0.0f) {
+				const Mat3 back = v.BalancedRotation().ToMat3() * v.RenderRotation().ToMat3().Transposed();
+				x.t = v.BalancedPosition() * kUnitsPerMetre + back * (x.t - v.RenderPosition() * kUnitsPerMetre);
+				x.R = back * x.R;
+			}
+			return x;
+		}
+
+		// Whether there is room to get on this way (build 181: or off): ground under each of her steps, near enough to where the bike's wheels stand (a_ground: how high, units), and
+		// nothing solid where she starts, between there and the seat, or over her head. Why not, or nothing.
+		const char* NoRoomToGetOn(const MountMove::Move& a_move, const Rider::Xf& a_bike, MountMove::Ground& a_ground)
+		{
+			const auto at = [&](float a_x, float a_y, float a_z) { return Apply(a_bike, { a_x, a_y, a_z }) / kUnitsPerMetre; };  // the bike's model (x left, y back, units) in the world
+			const auto clear = [&](const Vec3& a_from, const Vec3& a_to) { return !CastRay(a_from, a_to).hit.hit; };
+			const auto& steps = a_move.stands;
+			for (std::size_t i = 0; i < steps.size(); ++i) {
+				constexpr float kAbove = 50.0f;
+				const auto      g = CastRay(at(steps[i].x, steps[i].y, kAbove), at(steps[i].x, steps[i].y, -40.0f));
+				if (!g.hit.hit) {
+					return "no ground there";
+				}
+				a_ground[i] = kAbove - g.hit.distance * kUnitsPerMetre / (a_bike.s != 0.0f ? a_bike.s : 1.0f);
+				if (g.hit.normal.z < 0.7f) {
+					return "too steep there";
+				}
+				if (a_ground[i] > MountMove::kHighest) {
+					return "too high there, or something stands there";
+				}
+				if (a_ground[i] < MountMove::kLowest) {
+					return "too low there";
+				}
+				if (i && std::fabs(a_ground[i] - a_ground[i - 1]) > MountMove::kStep) {
+					return "too uneven there";
+				}
+			}
+			const Vec3  first = a_move.frames.front().hips;
+			const Vec3  seat = V3(Cfg().pelvisModel);
+			const float dx = first.x - seat.x, dy = first.y - seat.y, away = std::hypot(dx, dy);
+			const float ox = first.x + dx / away * 18.0f, oy = first.y + dy / away * 18.0f;  // her back there
+			for (const float z : { 85.0f, 110.0f }) {
+				if (!clear(at(seat.x, seat.y, z), at(ox, oy, z))) {
+					return "something is in the way there";
+				}
+			}
+			if (!clear(at(steps.back().x, steps.back().y, 32.0f), at(steps.front().x, steps.front().y, 32.0f))) {
+				return "something low is in the way there";
+			}
+			if (!clear(at(first.x, first.y, 60.0f), at(first.x, first.y, 130.0f)) || !clear(at(seat.x, seat.y, 85.0f), at(seat.x, seat.y, 135.0f))) {
+				return "no headroom";
+			}
+			// getting off she stays there, facing the way the bike does: nothing close in front of her or behind her, and nothing between her and the side
+			if (a_move.rootX != 0.0f) {
+				for (const float z : { 35.0f, 95.0f }) {
+					const Vec3 middle = at(a_move.rootX, a_move.rootY, z);
+					const float out = a_move.rootX > 0.0f ? 24.0f : -24.0f;
+					if (!clear(middle, at(a_move.rootX, a_move.rootY - 24.0f, z)) || !clear(middle, at(a_move.rootX, a_move.rootY + 24.0f, z)) || !clear(middle, at(a_move.rootX + out, a_move.rootY, z))) {
+						return "something is too close there";
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		// getting on begins, from where she stands (m): the movement from that side, or the next one there is room for; false: at once, as up to build 178
+		bool StartMountMove(const Vec3& a_her)
+		{
+			auto&      s = S();
+			const auto ref = CrateRef();
+			const auto root = ref ? ref->Get3D() : nullptr;
+			if (!Holotape::MountAnimations() || !Cfg().poseEnabled || !root || !MountMove::Get(0)) {
+				return false;
+			}
+			const auto  bike = ToXf(root->world);
+			const Vec3  her = bike.R.Transposed() * (a_her * kUnitsPerMetre - bike.t) / (bike.s != 0.0f ? bike.s : 1.0f) / kUnitsPerMetre;
+			std::string said;
+			for (const int way : MountMove::Order(-her.x, -her.y)) {
+				const auto&       move = *MountMove::Get(way);
+				MountMove::Ground ground{};
+				if (const char* why = NoRoomToGetOn(move, bike, ground)) {
+					said += std::format("; not {}: {}", MountMove::Name(way), why);
+					continue;
+				}
+				s.mount.move = &move;
+				s.mount.ground = ground;
+				std::string high;
+				for (std::size_t i = 0; i < move.stands.size(); ++i) {
+					high += std::format(" {:+.0f}", ground[i] / kUnitsPerMetre * 100.0f);
+				}
+				EnterThirdPerson();
+				REX::INFO("getting on {} ({:.1f} s): she stood {:.1f} m to the {} and {:.1f} m {} of the bike's middle; the ground at her steps{} cm against the wheels'{}", MountMove::Name(way),
+					move.length, std::fabs(her.x), her.x > 0.0f ? "left" : "right", std::fabs(her.y), her.y > 0.0f ? "behind" : "ahead", high, said);
+				return true;
+			}
+			REX::INFO("getting on at once: no room for a movement{}", said);
+			return false;
+		}
+
+		// where she stands once she's off (m)
+		Vec3 GetOffSpot(const Rider::Xf& a_bike)
+		{
+			const auto& m = S().mount;
+			Vec3        at = Apply(a_bike, { m.move->rootX, m.move->rootY, 0.0f }) / kUnitsPerMetre;
+			at.z = m.spotZ;
+			return at;
+		}
+
+		// Build 181 (Arli: "Do you think the side mount will work in reverse for getting off?"): getting off, seen as a movement, on the side where her foot is down, or
+		// her left; the other side if there is no room there. Only by the button and with the bike all but standing (the handbrake stops it at once). For the game she is on
+		// the seat until the end, as getting on; then she's put where the movement has brought her, in the pose the game has her stand in there. False: at once, as up to
+		// build 180, and so is everything else that takes her off the bike (it breaks a movement off). The companion gets off first: her leg swings over the tail.
+		bool StartGetOff(const char* a_why)
+		{
+			auto&      s = S();
+			const auto ref = CrateRef();
+			const auto root = ref ? ref->Get3D() : nullptr;
+			if (!Holotape::MountAnimations() || !Cfg().poseEnabled || !root || !MountMove::Get(MountMove::kOffLeft) || Inserting() || GettingOnOrOff()) {
+				return false;
+			}
+			constexpr float kStandsBelow = 1.5f;  // m/s
+			if (s.vehicle.SpeedMS() > kStandsBelow || s.vehicle.WheelsInContact() < s.vehicle.NumWheels()) {
+				REX::INFO("getting off at once: the bike is still moving, {:.1f} km/h, {} of its wheels on the ground", s.vehicle.SpeedMS() * 3.6f, s.vehicle.WheelsInContact());
+				return false;
+			}
+			const auto  bike = UprightBike(root);
+			const int   down = s.stand.foot.side;
+			const int   first = down == 1 ? MountMove::kOffRight : MountMove::kOffLeft;
+			std::string said;
+			for (const int way : { first, first == MountMove::kOffLeft ? int(MountMove::kOffRight) : int(MountMove::kOffLeft) }) {
+				const auto&       move = *MountMove::Get(way);
+				MountMove::Ground ground{};
+				const char*       why = NoRoomToGetOn(move, bike, ground);
+				Vec3              at = Apply(bike, { move.rootX, move.rootY, 0.0f }) / kUnitsPerMetre;
+				if (!why) {
+					const auto g = CastRay(at + Vec3{ 0, 0, 0.7f }, at - Vec3{ 0, 0, 0.6f });
+					if (!g.hit.hit || g.hit.normal.z < 0.7f) {
+						why = "no ground to stand on";
+					} else {
+						at.z = g.hit.point.z;
+						why = WaterAt({ at.x, at.y, at.z + 0.05f }) - at.z >= SwimsFrom() * HerHeight() ? "the water is too deep to stand in" : nullptr;
+					}
+				}
+				if (why) {
+					said += std::format("; not {}: {}", MountMove::Name(way), why);
+					continue;
+				}
+				const bool fights = Player()->IsInCombat();
+				s.mount = {};
+				s.mount.move = &move;
+				s.mount.ground = ground;
+				s.mount.off = true;
+				s.mount.why = a_why;
+				s.mount.t = move.length;
+				s.mount.rate = fights ? MountMove::kInAFight : 1.0f;
+				s.mount.spotZ = at.z;
+				std::string high;
+				for (std::size_t i = 0; i < move.stands.size(); ++i) {
+					high += std::format(" {:+.0f}", ground[i] / kUnitsPerMetre * 100.0f);
+				}
+				REX::INFO("getting off {} ({}, {:.1f} s{}): {}; the ground at her steps{} cm against the wheels', she'll stand at ({:.1f}, {:.1f}, {:.1f}) m{}", MountMove::Name(way), a_why, move.length / s.mount.rate,
+					fights ? ", faster in a fight" : "", down < 0 ? "both feet on the pegs" : down == 0 ? "her left foot is down" : "her right foot is down", high, at.x, at.y, at.z, said);
+				PassengerOff(a_why, Off::kBeside, &at);
+				EnterThirdPerson();
+				return true;
+			}
+			REX::INFO("getting off at once: no room for a movement{}", said);
+			return false;
+		}
+
+		// Build 181, reads only: her hips and feet in the world, as last posed
+		bool WhereSheStands(Vec3 (&a_at)[3])
+		{
+			const auto& pz = S().pose;
+			const auto  player = Player();
+			const auto  root = player ? player->Get3D(false) : nullptr;
+			if (!pz.ok || !root || root != pz.actorRoot) {
+				return false;
+			}
+			int n = 0;
+			for (const int i : { int(Rider::kPelvis), int(Rider::kLFoot), int(Rider::kRFoot) }) {
+				if (!pz.flat[i] && !pz.bones[i]) {
+					return false;
+				}
+				a_at[n++] = FromNi((pz.flat[i] ? pz.flat[i]->world : pz.bones[i]->world).translate);
+			}
+			return true;
+		}
+
+		// the frames after the movement of getting off: how near the game's own pose of her begins to where the movement left her
+		void NoteStood()
+		{
+			auto& w = S().stood;
+			Vec3  now[3];
+			if (w.frames <= 0) {
+				return;
+			}
+			--w.frames;
+			if (S().riding || !WhereSheStands(now)) {
+				w.frames = 0;
+				return;
+			}
+			REX::INFO("getting off: {} the game has her hips {:.1f} units from where the movement left them ({:+.1f} up), her feet {:.1f} and {:.1f}", w.frames == 2 ? "one frame later" : w.frames == 1 ? "two" : "three",
+				(now[0] - w.at[0]).Length(), now[0].z - w.at[0].z, (now[1] - w.at[1]).Length(), (now[2] - w.at[2]).Length());
+		}
+
+		// each frame, before anything reads her controls
+		void UpdateMountMove(float a_dt)
+		{
+			NoteStood();
+			auto& s = S();
+			auto& m = s.mount;
+			if (!m.move) {
+				return;
+			}
+			m.t += m.off ? -a_dt * m.rate : a_dt;
+			const bool over = s.riding && (m.off ? m.t <= 0.0f : m.t >= m.move->length);
+			if (s.riding && !over) {
+				return;
+			}
+			REX::INFO("getting {}: {} after {:.2f} s, drawn {} times; at most a leg {:.1f} and an arm {:.1f} units short", m.off ? "off" : "on", !over ? "broken off, the ride is over" : m.off ? "she stands" : "she sits",
+				m.off ? (m.move->length - m.t) / m.rate : m.t, m.drawn, m.legShort, m.armShort);
+			const auto  ref = CrateRef();
+			const auto  root = ref ? ref->Get3D() : nullptr;
+			const bool  off = m.off;
+			const char* why = m.why;
+			const bool  placed = over && off && root;
+			const Vec3  spot = placed ? GetOffSpot(UprightBike(root)) + Vec3{ 0, 0, 0.02f } : Vec3{};
+			m = {};
+			GiveToesBack();
+			if (!over) {
+				return;  // what ended the ride has given her view back
+			}
+			s.getOff = {};  // Activate held all the while doesn't get her off again
+			if (const auto cam = Camera(); cam && cam->QCameraEquals(RE::CameraState::kFirstPerson)) {
+				s.switchedToThirdPerson = false;  // the player has gone back to first person already
+			}
+			if (off) {  // build 181: now she's off for the game too, and her view is given back there
+				s.stood.frames = placed && WhereSheStands(s.stood.at) ? 3 : 0;
+				Dismount(why, placed ? &spot : nullptr);
+				return;
+			}
+			RestoreCamera();
+			TryInsertCore("getting on");
 		}
 
 		// where the pose is computed and written; a_point 0 = after animation update, 1 = camera, 2 = post-animation callback,
@@ -4356,6 +4701,7 @@ namespace Driver
 			// hips kept the game's animation: seen from outside its standing idle tilted her about 4.3 deg back (and swayed her a
 			// little), seen through her eyes it was the rest pose, so she sat further forward there. The tilt is now a setting
 			// (Params::hipsBackDeg, [Rider] HipsBackDeg), the same in both views.
+			const auto standing = sk.local;  // the game's own pose of her, as she'd stand
 			if (cfg.poseFromRest && std::size(Rider::kRestRot) == Rider::kBoneCount) {
 				if (pz.restMode < 0) {
 					float score[2]{};
@@ -4445,6 +4791,36 @@ namespace Driver
 						f.Posed(back * (r.ankle[f.side] - bike.t) / (bike.s != 0.0f ? bike.s : 1.0f), back * r.foot[f.side], back * r.heelAxis[f.side], { r.heelUp[f.side], r.heelReaches[f.side] });
 					}
 					pz.pose = r.local;
+					if (auto& m = s.mount; m.move) {  // build 179: she is still getting on (or, build 181, off)
+						MountMove::Posed on;
+						if (m.off) {  // build 181: getting off, into the pose the game has her in, there where she'll stand
+							const auto upright = UprightBike(bikeRoot);
+							const Mat3 heading = Quat::AxisAngle({ 0, 0, 1 }, -player->data.angle.z).ToMat3();
+							MountMove::Standing there;
+							there.root.R = heading * rel.R;
+							there.root.t = GetOffSpot(upright) * kUnitsPerMetre + heading * (rel.t * as);
+							there.root.s = as * rel.s;
+							there.local = standing;
+							if (!m.looked) {
+								m.looked = true;
+								if (const auto& f = s.stand.foot; f.planted && f.side == m.move->stands.back().foot) {
+									auto now = sk;
+									now.local = r.local;
+									now.UpdateWorld(0);
+									m.foot = upright.R.Transposed() * (MountMove::Ball(now, f.side) - upright.t) / (upright.s != 0.0f ? upright.s : 1.0f);
+									m.footDown = true;
+								}
+							}
+							on = MountMove::PoseOff(sk, *m.move, m.ground, m.t, upright, r.local, there, m.footDown ? &m.foot : nullptr);
+						} else {
+							on = MountMove::Pose(sk, *m.move, m.ground, m.t, bike, r.local);
+						}
+						pz.pose = on.local;
+						PoseToes(on.toe, on.toeShare);
+						m.legShort = std::max(m.legShort, on.legShort);
+						m.armShort = std::max(m.armShort, on.armShort);
+						m.drawn += a_point == 3 ? 1 : 0;
+					}
 					pz.havePose = true;
 					++pz.solved;
 					for (int k = 0; k < 2; ++k) {
@@ -4478,6 +4854,14 @@ namespace Driver
 					const int  par = Rider::DefaultParent(i);
 					const auto& pw = pz.flat[par] ? pz.flat[par]->world : pz.bones[par]->world;
 					fb->world = ComposeWorld(pw, *PoseLocal(i), cfg.renderTranspose);
+					if (fb->node) {
+						fb->node->world = fb->world;
+					}
+				}
+			}
+			for (int side = 0; side < 2; ++side) {  // build 179: her toe joints, if they are in the tree as well
+				if (const auto fb = pz.toes[side].flat; fb && pz.toes[side].haveWritten) {
+					fb->world = ComposeWorld(pz.bones[side == 0 ? Rider::kLFoot : Rider::kRFoot]->world, *ToeLocal(side), cfg.renderTranspose);
 					if (fb->node) {
 						fb->node->world = fb->world;
 					}
@@ -4851,8 +5235,13 @@ namespace Driver
 			auto&       f = s.stand;
 			const float tilt = Cfg().footDownTiltDeg;
 			f.stepped = s.riding && (f.stepped || a_steps > 0);
+			if (GettingOff()) {  // build 181: a foot that is down stays where it is, she stands up on it; the bike comes upright under her as she goes over into the movement
+				s.vehicle.SetStandTilt(f.foot.Tilt(tilt) * MountMove::Over(*s.mount.move, s.mount.t));
+				return;
+			}
 			FootDown::Now now;
-			now.mayStand = s.riding && !Inserting();
+			// build 179: getting on, her foot goes down as she goes over into the riding pose; not if both hands are needed for a core right after
+			now.mayStand = s.riding && !Inserting() && (!GettingOnOrOff() || (s.mount.t >= s.mount.move->over && (s.core.present || !Cfg().coreEnabled)));
 			now.standing = f.stepped && s.vehicle.Standing();
 			now.pulling = a_input.throttle > 0.0f || (a_input.brake > 0.0f && a_input.power);
 			now.pushing = a_input.throttle > 0.0f && a_input.brake <= 0.0f && a_input.power && !s.vehicle.HeldWithThrottle();  // build 165
@@ -5732,7 +6121,7 @@ namespace Driver
 		bool EngineRunning()
 		{
 			const auto& k = S().core;
-			return BikeWear::Runs() && (!Cfg().coreEnabled || (k.present && k.charge > 0.0f && !Inserting()));
+			return BikeWear::Runs() && !GettingOnOrOff() && (!Cfg().coreEnabled || (k.present && k.charge > 0.0f && !Inserting()));
 		}
 
 		// Build 37: a fusion core she carries, found the way the game finds one for power armor: every stack of
@@ -6144,7 +6533,7 @@ namespace Driver
 			if (!EngineRunning()) {
 				// no power: brakes and steering work, the throttle and reverse don't (Vehicle.cpp)
 				a_input.power = false;
-				if (throttle > 0.5f && k.lastThrottle <= 0.5f && !Inserting() && a_now - k.lastEmptySound > 1.5) {
+				if (throttle > 0.5f && k.lastThrottle <= 0.5f && !Inserting() && !GettingOnOrOff() && a_now - k.lastEmptySound > 1.5) {
 					k.lastEmptySound = a_now;
 					PlayOneShot(cfg.coreEmptySound);
 					if (!BikeWear::Runs()) {
@@ -6153,7 +6542,7 @@ namespace Driver
 				}
 				k.lastThrottle = throttle;
 				a_input.throttle = 0.0f;
-				if (Inserting()) {  // both hands are busy: the bike stands where it is
+				if (Inserting() || GettingOnOrOff()) {  // both hands are busy, or she isn't on it yet: the bike stands where it is
 					a_input.brake = a_input.steer = 0.0f;
 					a_input.handbrake = true;
 				}
@@ -7929,7 +8318,7 @@ namespace Driver
 			auto&      p = s.passenger;
 			const auto lists = RE::ProcessLists::GetSingleton();
 			const auto her = Player();
-			if (!g_originalUpdatedAsk || !Cfg().passenger || !Holotape::CompanionRides() || !lists || !her || a_now < std::max(p.nextLook, p.notBefore) || Inserting() ||
+			if (!g_originalUpdatedAsk || !Cfg().passenger || !Holotape::CompanionRides() || !lists || !her || a_now < std::max(p.nextLook, p.notBefore) || Inserting() || GettingOnOrOff() ||
 				std::fabs(s.vehicle.SpeedMS()) > Passenger::kStandsMS) {
 				return;
 			}
@@ -8056,7 +8445,8 @@ namespace Driver
 			}
 		}
 
-		void PassengerOff(const char* a_why, Off a_how)
+		// a_her: where she'll stand, if she isn't there yet (build 181)
+		void PassengerOff(const char* a_why, Off a_how, const Vec3* a_her)
 		{
 			auto&      s = S();
 			auto&      p = s.passenger;
@@ -8069,7 +8459,7 @@ namespace Driver
 			const char* where = "as the game has them";
 			if (move) {
 				Vec3       spot = ToMetres(p.at);
-				const Vec3 taken = her ? ToMetres(her->data.location) : spot;
+				const Vec3 taken = a_her ? *a_her : her ? ToMetres(her->data.location) : spot;
 				where = "where they sat";
 				if (a_how == Off::kBeside) {
 					where = FindDismountSpot(spot, &taken) ? "beside the bike" : "where they sat (no clear spot)";
@@ -9397,7 +9787,7 @@ namespace Driver
 		void UpdateTips(double a_now)
 		{
 			auto& s = S();
-			if (!s.riding || Inserting()) {
+			if (!s.riding || Inserting() || GettingOnOrOff()) {
 				s.handsFreeSince = -1.0;
 			} else if (s.handsFreeSince < 0.0) {
 				s.handsFreeSince = a_now;
@@ -9405,6 +9795,9 @@ namespace Driver
 			const auto   ui = RE::UI::GetSingleton();
 			const auto   calendar = RE::Calendar::GetSingleton();
 			const float  hour = calendar && calendar->gameHour ? calendar->gameHour->GetValue() : 12.0f;
+			if (Holotape::GetsOffOnPress()) {
+				Tips::teller.Known(Tips::kGetOff);  // build 180: the tip says to hold the button; whoever has set this knows
+			}
 			Tips::Moment m;
 			m.riding = s.handsFreeSince >= 0.0 ? a_now - s.handsFreeSince : -1.0;
 			m.list = ModifyMenu::LookedAt() >= 0;
@@ -10804,6 +11197,12 @@ namespace Driver
 	{
 		InstallCrashLog();  // again, so it's first in line after every other plugin has set up
 		MapMarker::Ready();  // build 111: Arli's picture for the bike's map icon
+		if (const auto problem = MountMove::Load(Platform::PluginDirectory() + "Roadworthy_Mounts.bin"); problem.empty()) {  // build 179
+			REX::INFO("getting on and off: the movements are read ({:.2f} s from behind, {:.2f} from the left, {:.2f} from the right; off {:.2f})", MountMove::Get(0)->length, MountMove::Get(1)->length, MountMove::Get(2)->length,
+				MountMove::Get(MountMove::kOffLeft)->length);
+		} else {
+			REX::ERROR("getting on: Roadworthy_Mounts.bin beside the plugin can't be used, {}; she gets on and off at once", problem);
+		}
 		ModifyMenu::Register({ ListCarriedCores, ChangeCore });
 		{
 			// build 76: the headlight's types and their light records
@@ -10904,6 +11303,7 @@ namespace Driver
 			EndKneel();  // the game puts her where that save (or the new game) has her
 			StopInsert(false);
 			s.mountWait = {};  // build 89
+			s.mount = {};      // build 179
 			DropPendingLook();  // build 90
 			BlockPlayerInput(false);
 			RestoreCamera();

@@ -213,6 +213,18 @@ namespace Rider
 		return FromCols(x, y, VMath::Cross(x, y));
 	}
 
+	float MoveEnd(Skeleton& a_skel, int a_upper, int a_middle, int a_end, const Vec3& a_to)
+	{
+		const Vec3  A = a_skel.world[a_upper].t;
+		const Vec3  B = a_skel.world[a_middle].t;
+		const Vec3  d = (a_skel.world[a_end].t - A).Normalized();
+		const Vec3  bend = (B - A) - d * VMath::Dot(B - A, d);
+		const Mat3  turned = a_skel.world[a_end].R;
+		const float off = TwoBone(a_skel, a_upper, a_middle, a_end, a_to, B + bend * 10.0f, 0.998f);
+		a_skel.SetWorldRotation(a_end, turned);
+		return off;
+	}
+
 	bool Skeleton::IsDescendant(int a_bone, int a_of) const
 	{
 		for (int p = parent[a_bone]; p >= 0; p = parent[p]) {

@@ -27,9 +27,11 @@ namespace Holotape
 			kMeterValue = 0x82B,     // GLOB, build 155: 1 = the core meter is shown
 			kIconValue = 0x82C,      // GLOB, build 155: 1 = the damage icon is shown
 			kHudMenu = 0x82D,        // TERM, build 155: the two of them
-			kRiderValue = 0x832      // GLOB, build 173: 1 = a companion gets on behind her
+			kRiderValue = 0x832,     // GLOB, build 173: 1 = a companion gets on behind her
+			kMountValue = 0x833,     // GLOB, build 179: 1 = getting on is seen as a movement
+			kOffValue = 0x834        // GLOB, build 180: 1 = a press of Activate gets her off, 0 = holding it
 		};
-		// the menu's lines; of 1 and 2, of 7 and 8, of 9 to 11, of 12 and 13 and of 15 and 16 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
+		// the menu's lines; of 1 and 2, of 7 and 8, of 9 to 11, of 12 and 13, of 15 and 16, of 17 and 18 and of 19 and 20 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
 		enum Line : std::uint16_t
 		{
 			kDamageIsOn = 1,
@@ -45,7 +47,11 @@ namespace Holotape
 			kMapIsOff = 13,
 			// 14 opens the HUD's menu (build 155)
 			kRiderIsOn = 15,  // build 173
-			kRiderIsOff = 16
+			kRiderIsOff = 16,
+			kMountIsOn = 17,  // build 179
+			kMountIsOff = 18,
+			kOffIsHold = 19,  // build 180
+			kOffIsPress = 20
 		};
 		constexpr std::uint16_t kBringIt = 1;
 		enum HudLine : std::uint16_t  // build 155: of each two only the one is shown that says how it is now
@@ -69,9 +75,11 @@ namespace Holotape
 			kMapOff = 1 << 6,   // build 138
 			kMeterOff = 1 << 7, // build 155
 			kIconOff = 1 << 8,
-			kRiderOff = 1 << 9  // build 173
+			kRiderOff = 1 << 9, // build 173
+			kMountOff = 1 << 10, // build 179
+			kOffPress = 1 << 11  // build 180
 		};
-		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff;
+		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff | kMountOff | kOffPress;
 
 		std::atomic<std::uint32_t> state{ 0 };  // the menu runs on the interface's thread, the bike on the main one
 		std::atomic<bool>          recovery{ false };
@@ -109,6 +117,12 @@ namespace Holotape
 			}
 			if (const auto value = Find<RE::TESGlobal>(kRiderValue)) {
 				value->value = now & kRiderOff ? 0.0f : 1.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kMountValue)) {
+				value->value = now & kMountOff ? 0.0f : 1.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kOffValue)) {
+				value->value = now & kOffPress ? 1.0f : 0.0f;
 			}
 		}
 
@@ -164,6 +178,18 @@ namespace Holotape
 					case kRiderIsOff:
 						state &= ~kRiderOff;
 						break;
+					case kMountIsOn:
+						state |= kMountOff;
+						break;
+					case kMountIsOff:
+						state &= ~kMountOff;
+						break;
+					case kOffIsHold:
+						state |= kOffPress;
+						break;
+					case kOffIsPress:
+						state &= ~kOffPress;
+						break;
 					default:
 						return RE::BSEventNotifyControl::kContinue;
 					}
@@ -207,6 +233,8 @@ namespace Holotape
 	bool CoreMeter() { return !(state.load() & kMeterOff); }
 	bool DamageIcon() { return !(state.load() & kIconOff); }
 	bool CompanionRides() { return !(state.load() & kRiderOff); }
+	bool MountAnimations() { return !(state.load() & kMountOff); }
+	bool GetsOffOnPress() { return (state.load() & kOffPress) != 0; }
 
 	float CoreUse()
 	{
@@ -217,7 +245,7 @@ namespace Holotape
 	std::string Described()
 	{
 		const float use = CoreUse();
-		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off");
+		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}, mounting animations {}, getting off by {}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off", MountAnimations() ? "on" : "off", GetsOffOnPress() ? "a press" : "holding");
 	}
 
 	int HoursLeft(float a_days)
@@ -250,7 +278,7 @@ namespace Holotape
 		}
 		done = true;
 		const auto menu = Find<RE::BGSTerminal>(kMenu);
-		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue)) {
+		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue) || !Find<RE::TESGlobal>(kMountValue) || !Find<RE::TESGlobal>(kOffValue)) {
 			REX::WARN("holotape: not in {} (an older one?); its settings stay as they come", kFile);
 			return;
 		}

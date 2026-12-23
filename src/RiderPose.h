@@ -229,6 +229,10 @@ namespace Rider
 	// a_skel holds the animation pose (locals + root); returns the riding pose's locals
 	Result Solve(Skeleton a_skel, const Targets& a_t, const Params& a_p);
 
+	// build 179 (MountMove.cpp): a limb's end (hand or foot) put somewhere near where it is, the joint between bending the way it does and the end turned as it was.
+	// Returns how far short of it the limb stays (units).
+	float MoveEnd(Skeleton& a_skel, int a_upper, int a_middle, int a_end, const Vec3& a_to);
+
 	// math helpers shared with the game side
 	Mat3 RotationFromTo(const Vec3& a_from, const Vec3& a_to);
 	Quat ToQuat(const Mat3& a_R);
