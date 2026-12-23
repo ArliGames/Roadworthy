@@ -9,6 +9,7 @@
 #include "BikeShape.h"
 #include "BikeWear.h"
 #include "BulletHoles.h"
+#include "DoorTrack.h"
 #include "FootDown.h"
 #include "GameKeys.h"
 #include "Gunfire.h"
@@ -354,6 +355,7 @@ namespace Driver
 				float               most{ 0.0f }, wore{ 0.0f };  // since it was last dry (for the log)
 				double              since{ 0.0 };
 			} engineWater;
+			DoorTrack::Track  track;  // build 177: where this ride has just been, for a door that takes her (LeaveBikeAtDoor)
 			bool              activateArmed{ false };   // Activate was released since mounting
 			double            activateHeldSince{ -1.0 };
 			std::uint32_t     activations{ 0 }, holstered{ 0 };
@@ -2629,6 +2631,7 @@ namespace Driver
 			s.lastSeatValid = false;  // build 81c: a seat from an earlier ride (ended other than by getting off) isn't this one's
 			s.lost.Found();           // build 145: she can get on, so it isn't lost (a save from before a higher DeepM)
 			s.water = {};             // build 139: nor is the depth the bike was last seen in; this frame's step measures it
+			s.track.Clear();          // build 177
 			if (BikeDepth() <= Cfg().waterEngineFromM) {
 				s.engineWater = {};  // build 142: parked out of the water it has dried
 			}
@@ -2822,6 +2825,71 @@ namespace Driver
 			}
 			REX::WARN("the ride ended without getting off ({}{}, {}): she stays where the game has her, the bike where it was{}", why, detail, a_when,
 				dead ? "; its collision stays off until a load or her next ride" : "");
+			return true;
+		}
+
+		// Builds 177 and 178 (DoorTrack.h): one of the game's automatic doors takes her off the bike. Within 5 m of such a door (times its marker's size) the game fades
+		// out (46BF80, ID 2198702) and then notes the door in the player (forceActivateRef; 46F1F0, ID 2198764); her next update activates it for her, which queues
+		// her move (queuedTargetLoc, with 46B830, ID 2198697, to be called for the door once she's there). Looked for right before that update, the screen dark: the ride
+		// ends as if she had parked in front of the door and walked in, and the door then takes her on foot. The fade ends on another thread, so the note may also
+		// come and go within one update: then the queued move tells it, right after (a_when is for the log). Otherwise the ride would go on until she's gone and
+		// the bike be left where it has got to by then, behind the door's marker, where nobody gets to it without being taken in again. Only read from the game.
+		// True if the ride ended. In build 177 no door was ever noted: while riding, these doors were off (AutoDoorAskHook).
+		static_assert(offsetof(RE::PlayerCharacter, queuedTargetLoc) == 0x8E8 && offsetof(RE::PlayerCharacter, forceActivateRef) == 0xA58 && offsetof(RE::DoorTeleportData, position) == 0x0C);
+		bool LeaveBikeAtDoor(RE::TESObjectREFR* a_bike, const char* a_when)
+		{
+			auto&      s = S();
+			const auto player = Player();
+			if (!s.riding || !player || !a_bike) {
+				return false;
+			}
+			RE::NiPointer<RE::TESObjectREFR> door = player->forceActivateRef.get();
+			if (!door) {
+				static REL::Relocation<std::uintptr_t> throughDoor{ REL::ID(2198697) };
+				const auto&                            going = player->queuedTargetLoc;
+				if (!going.isValid || reinterpret_cast<std::uintptr_t>(going.arrivalFunc) != throughDoor.address() || !going.arrivalFuncData) {
+					return false;  // nothing, or moved by something else (fast travel, a script): the bike stays where it is (EndRideIfTaken)
+				}
+				door.reset(static_cast<RE::TESObjectREFR*>(going.arrivalFuncData));
+			}
+			const auto extra = door->extraList ? door->extraList->GetByType<RE::ExtraTeleport>() : nullptr;
+			if (!extra || !extra->teleportData) {
+				REX::INFO("automatic door {:08X} ({}): it leads nowhere, she rides on", door->GetFormID(), a_when);
+				return false;
+			}
+			// where she comes out of it again: the other door's data say it
+			const RE::NiPointer<RE::TESObjectREFR> other = extra->teleportData->linkedDoor.get();
+			const auto                             back = other && other->extraList ? other->extraList->GetByType<RE::ExtraTeleport>() : nullptr;
+			const bool                             outKnown = back && back->teleportData;
+			const Vec3                             out = outKnown ? ToMetres(back->teleportData->position) : Vec3{};
+			const Vec3                             at = ToMetres(door->data.location);
+			const Vec3                             was = s.vehicle.State().pos;
+
+			const double  t0 = Platform::NowSeconds();
+			const auto    places = s.track.Places(at, outKnown ? &out : nullptr);
+			Moto::Vehicle stands = s.vehicle;
+			int           tried = 0;
+			const bool    found = DoorTrack::Choose(places, stands, MakeRayFn(), [](const Vec3& a_centre, float a_radius, Vec3* a_points, int a_max) {
+				return NearSolids(a_centre, a_radius, a_points, a_max);
+			}, tried);
+			const double  ms = (Platform::NowSeconds() - t0) * 1000.0;
+			if (found) {
+				s.vehicle.ResetTo(stands.State().pos, stands.State().rot);
+				if (ApplyTransform(a_bike, s.vehicle.RenderPosition(), s.vehicle.RenderRotation())) {
+					PropagateParts();
+				}
+				std::string detail;
+				if (const char* why = CellProblem(a_bike, s.vehicle.State().pos, detail)) {
+					MoveBikeToItsCell(a_bike, why, detail, Platform::NowSeconds());  // now: its area may be let go of right after this
+				}
+			}
+			const Vec3 p = s.vehicle.State().pos;
+			REX::INFO("automatic door {:08X} at ({:.1f}, {:.1f}, {:.1f}) m takes her ({}): the bike was at ({:.1f}, {:.1f}, {:.1f}), {:.1f} m from it, and is {} at ({:.1f}, {:.1f}, {:.1f}), {:.1f} m from it{}; "
+					  "{} of the ride's last {} places in question, {} tried, {:.1f} ms",
+				door->GetFormID(), at.x, at.y, at.z, a_when, was.x, was.y, was.z, (was - at).Length(), found ? "left in front of it" : "left where it is, no place was found,", p.x, p.y, p.z, (p - at).Length(),
+				outKnown ? std::format(" and {:.1f} m from where she comes out", (p - out).Length()) : "", places.size(), s.track.Size(), tried, ms);
+			Dismount("an automatic door takes her");
+			RememberPlacement();
 			return true;
 		}
 
@@ -3577,6 +3645,9 @@ namespace Driver
 					return n + NearBodies(a_centre, a_radius, a_points + n, a_max - n);
 				});
 				WatchWater(now);
+				if (s.riding) {  // build 177
+					s.track.Note(s.vehicle.State().pos, s.vehicle.State().rot, s.vehicle.WheelsInContact() == s.vehicle.NumWheels() && s.water.depth <= 0.0f);
+				}
 				if (s.vehicle.Stats().bumps > bumps && now - s.solid.lastBump > 0.5 && s.solid.bumpsLogged < 300) {
 					++s.solid.bumpsLogged;
 					const auto& st = s.vehicle.State();
@@ -8122,6 +8193,42 @@ namespace Driver
 				site - base, tramp.free_size());
 		}
 
+		// ------------------------------------------------------------------ build 178: the game's automatic doors while riding
+		// Such a door (Diamond City's gate, Vault 81, caves; 24 outdoors) asks, as she comes within its 5 m, whether activating is switched on (1668D20 with 2, in
+		// 46BF80, ID 2198702), and does nothing if not. Riding switches activating off (BlockPipboy, since build 46), so on the bike all of them were dead, and she
+		// rode through their markers into the closed ends behind: past Vault 81's (build 177 Test 1), into the cave by Red Rocket (builds 58 and 66), and up Diamond
+		// City's ramp into the box around the stadium (DiamondCityPlayerFallTrigger02), whose script fast travels whoever gets in there to the city, the bike staying behind.
+		// Now this one question is answered yes while she rides, and the doors take her where they take anybody on foot; LeaveBikeAtDoor parks the bike. Asked
+		// only as she comes within such a door's 10 and 5 m or leaves them. Nothing is written or saved.
+		constexpr std::uintptr_t kAutoDoorAskOffset = 0xC2;
+		using AutoDoorAskFn = bool (*)(const RE::BSInputEnableManager*, std::uint32_t);
+		AutoDoorAskFn g_originalAutoDoorAsk{ nullptr };
+
+		bool AutoDoorAskHook(const RE::BSInputEnableManager* a_controls, std::uint32_t a_which)
+		{
+			const bool on = g_originalAutoDoorAsk(a_controls, a_which);
+			if (!on && S().riding) {
+				REX::INFO("automatic door: near one while riding; it asks whether activating is on: yes, as on foot");
+				return true;
+			}
+			return on;
+		}
+
+		void InstallAutoDoorAskHook()
+		{
+			const std::uintptr_t site = REL::ID(2198702).address() + kAutoDoorAskOffset;
+			const bool           asKnown = CallsTo(site, REL::ID(2268249).address());
+			auto&                tramp = REL::GetTrampoline();
+			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
+			if (!asKnown || tramp.free_size() < 16) {
+				REX::ERROR("automatic doors while riding: not installed (the question at Fallout4.exe+{:X} {}, room {} bytes): on the bike they do nothing",
+					site - base, asKnown ? "as expected" : "changed by something else", tramp.free_size());
+				return;
+			}
+			g_originalAutoDoorAsk = reinterpret_cast<AutoDoorAskFn>(tramp.write_call<5>(site, reinterpret_cast<std::uintptr_t>(&AutoDoorAskHook)));
+			REX::INFO("automatic doors while riding: their question whether activating is on (Fallout4.exe+{:X}) is answered yes meanwhile; trampoline room left {} bytes", site - base, tramp.free_size());
+		}
+
 		// ------------------------------------------------------------------ build 170: the settings tape can't get lost
 		// Arli: "I think some items can't be dropped like the keys, do you think we should do that to the settings holotape?" The game refuses keys by their
 		// type and quest items by asking whether an item is one (BGSInventoryItem::IsQuestObject, ID 2194076). For her only settings tape that question is
@@ -10637,7 +10744,8 @@ namespace Driver
 		void PlayerUpdateHook(RE::Actor* a_this, float a_delta)
 		{
 			++S().actorCalls;
-			if (S().riding && CrateRef() && !EndRideIfTaken(CrateRef(), "before the game's update")) {  // build 81c: not if the game took her off
+			if (S().riding && CrateRef() && !EndRideIfTaken(CrateRef(), "before the game's update") &&  // build 81c: not if the game took her off
+				!LeaveBikeAtDoor(CrateRef(), "before the game's update")) {        // build 178: nor if a door is about to
 				const bool atCore = S().insert.placed;  // build 93b: she was where her arms reach the core until now
 				StepInsertView();
 				// putting a core in seen through her eyes: she is put where her arms reach it before the game's own update too.
@@ -10656,6 +10764,9 @@ namespace Driver
 			}
 			S().mainThread = std::this_thread::get_id();
 			g_originalUpdate(a_this, a_delta);
+			if (S().riding) {
+				LeaveBikeAtDoor(CrateRef(), "after the game's update");  // build 178
+			}
 			g_gameDelta = a_delta;
 			NoteFirstPersonCamera();  // build 79: the game's own first-person view of this update, before the bike moves
 			RunFrameOnce('A');
@@ -10756,6 +10867,7 @@ namespace Driver
 		InstallFootPlacementHook(); // build 92
 		InstallFadeInsideAskHook(); // build 99
 		InstallNoCommandPromptHook();  // build 172
+		InstallAutoDoorAskHook();      // build 178
 		InstallLookAfterDrawing();  // build 90
 		InstallPassengerHook();     // build 158
 		InstallKeepTapeHooks();     // build 170

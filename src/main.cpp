@@ -47,7 +47,7 @@ namespace
 
 F4SE_PLUGIN_LOAD(const F4SE::LoadInterface* a_f4se)
 {
-	F4SE::Init(a_f4se, { .trampoline = true, .trampolineSize = 192 });  // build 79: three call hooks for riding in first person; builds 83, 90, 92, 99 and 158: one more each; build 170: three (14 bytes each)
+	F4SE::Init(a_f4se, { .trampoline = true, .trampolineSize = 192 });  // build 79: three call hooks for riding in first person; builds 83, 90, 92, 99 and 158: one more each; build 170: three; builds 172 and 178: one more each (14 bytes each)
 
 	REX::INFO("Roadworthy plugin loaded, runtime {}", a_f4se->RuntimeVersion().string());
 
