@@ -10,6 +10,7 @@
 #include "BikeWear.h"
 #include "BulletHoles.h"
 #include "DoorTrack.h"
+#include "ExtraBones.h"
 #include "FootDown.h"
 #include "GameKeys.h"
 #include "GetOffButton.h"
@@ -300,6 +301,14 @@ namespace Driver
 			float         bodyRadius{ 0.0f };                    // her first-person body's bound (units, the least seen)
 		};
 
+		// build 182: the bones another mod's skeleton has between one of ours and the one it belongs on, the lowest first (ExtraBones.h); as nodes: the game makes a
+		// node for every bone above one that has a node (ID 2270070)
+		struct Between
+		{
+			std::array<RE::NiAVObject*, ExtraBones::kMost> node{};
+			int                                            count{ 0 };
+		};
+
 		struct State
 		{
 			bool                                        settingsLoaded{ false };
@@ -489,6 +498,7 @@ namespace Driver
 			{
 				RE::NiAVObject*                                   actorRoot{ nullptr };
 				std::array<RE::NiAVObject*, Rider::kBoneCount>    bones{};
+				std::array<Between, Rider::kLTwist1>              between{};  // build 182
 				bool                                              ok{ false };
 				std::array<RE::NiTransform, Rider::kBoneCount>    anim{};     // last animation pose seen
 				std::array<RE::NiTransform, Rider::kBoneCount>    written{};  // what we wrote last
@@ -722,6 +732,7 @@ namespace Driver
 				double          since{ 0.0 }, nextLook{ 0.0 }, notBefore{ 0.0 }, nextCell{ 0.0 };
 				RE::NiAVObject* root{ nullptr };
 				std::array<RE::NiAVObject*, Rider::kBoneCount>                         bones{};
+				std::array<Between, Rider::kLTwist1>                                   between{};  // as Pose::between
 				std::array<RE::BSFlattenedBoneTree::FlattenedBone*, Rider::kBoneCount> flat{};  // as Pose::flat
 				std::array<RE::NiTransform, Rider::kBoneCount>                         was{};   // how they stood as they got on
 				RE::NiPoint3    at{};  // where they were put last
@@ -2026,6 +2037,7 @@ namespace Driver
 		void SampleRide();
 		RE::bhkCharacterController* PlayerCharController();
 		void PutControllerWhereSheIs(const char* a_when);  // build 84
+		void ForgetFeetFromTheSeat(const char* a_when);    // build 183
 		void TakeOffPhysicsStep();                         // build 85
 		bool AnimationDriven();
 		extern bool                       g_seatedHook;     // build 83, defined with SeatedAskHook
@@ -2800,6 +2812,7 @@ namespace Driver
 				REX::WARN("dismounted ({}): no clear spot beside the crate, left the player on top", a_why);
 			}
 			PutControllerWhereSheIs(a_why);  // build 84
+			ForgetFeetFromTheSeat(a_why);    // build 183
 			PassengerOff(a_why, Off::kBeside);  // build 158
 			BlockPlayerInput(false);
 			RestoreCamera();
@@ -2860,6 +2873,7 @@ namespace Driver
 				StopInsert(false);  // the view and her animation are the game's now
 			} else {
 				PutControllerWhereSheIs(why);  // build 84: where the game has her
+				ForgetFeetFromTheSeat(why);    // build 183
 				RestoreCamera();
 			}
 			REX::WARN("the ride ended without getting off ({}{}, {}): she stays where the game has her, the bike where it was{}", why, detail, a_when,
@@ -2992,6 +3006,41 @@ namespace Driver
 			REX::INFO("end of the ride ({}): her controller put where she is, the last physics step's data dropped (the game's own step that ends "
 					  "a vertibird passenger's ride, queued by the game)",
 				a_when);
+		}
+
+		// Build 183. The game's foot placement on the ground (foot IK) keeps in her third-person animation graph how far she has to go up or down for
+		// her feet to meet the ground, and E1BE80 adds that to her place once a frame, one frame late. While she rides it isn't added (build 92), but
+		// it stays there from the moment she left the ground; so after a ride seen from outside all the way it moved her down by it in the first frame
+		// on the ground (up to 14 cm), and she came up again in 0.15 s. The game throws it away itself at every change of view (D79530: the switch
+		// for all her graphs, D83D20, off in first person, on in third). The same is done here, once, as the ride ends: off, then as the game has it
+		// for the view she is in. The switch takes the lock her animation's update takes.
+		void ForgetFeetFromTheSeat(const char* a_when)
+		{
+			RE::BSTSmartPointer<RE::BSAnimationGraphManager> graphs;
+			const auto                                       player = Player();
+			if (!player || !player->GetAnimationGraphManagerImpl(graphs) || !graphs) {
+				REX::WARN("end of the ride ({}): the game's foot placement not started afresh (no animation graphs)", a_when);
+				return;
+			}
+			const bool firstPerson = graphs->activeGraph == 1;
+			float      left = 0.0f;  // for the log: what it would have moved her by
+			if (!firstPerson && !graphs->graph.empty() && graphs->graph[0]) {
+				if (const auto driver = *reinterpret_cast<const std::byte* const*>(reinterpret_cast<const std::byte*>(graphs->graph[0].get()) + 0x220)) {
+					left = *reinterpret_cast<const float*>(driver + 0x68);  // hkbFootIkDriver's vertical offset
+				}
+			}
+			struct Off
+			{
+				const bool* off;
+			};
+			using switch_t = void (*)(RE::BSAnimationGraphManager*, const Off*);
+			static REL::Relocation<switch_t> footPlacementOff{ REL::ID(2233324) };
+			const bool                       off = true;
+			const Off                        away{ &off }, asTheViewHasIt{ &firstPerson };
+			footPlacementOff(graphs.get(), &away);
+			footPlacementOff(graphs.get(), &asTheViewHasIt);
+			REX::INFO("end of the ride ({}): the game's foot placement started afresh, {}", a_when,
+				firstPerson ? std::string("off as always in first person") : std::format("{:+.1f} units left over from the seat thrown away", left));
 		}
 
 		// the bike's own collision (the tank and handlebars) shoved the player's capsule around while riding
@@ -3572,6 +3621,7 @@ namespace Driver
 						REX::WARN("crate reference is gone while riding (cell unloaded?)");
 						s.riding = false;
 						PutControllerWhereSheIs("the bike is gone");  // build 84
+						ForgetFeetFromTheSeat("the bike is gone");    // build 183
 						BlockPlayerInput(false);
 						RestoreCamera();
 					}
@@ -4169,13 +4219,40 @@ namespace Driver
 			return pz.bones[a_i] ? &pz.bones[a_i]->local : nullptr;
 		}
 
+		// build 182: whether a_bone comes to a_above going up, and what lies between
+		bool FindBetween(const RE::NiAVObject* a_bone, const RE::NiAVObject* a_above, Between& a_out)
+		{
+			a_out = {};
+			for (RE::NiAVObject* p = a_bone->parent; p; p = p->parent) {
+				if (p == a_above) {
+					return true;
+				}
+				if (a_out.count == ExtraBones::kMost) {
+					break;
+				}
+				a_out.node[a_out.count++] = p;
+			}
+			a_out = {};
+			return false;
+		}
+
+		// what lies between, as one step, as it is now
+		Rider::Xf StepOf(const Between& a_between)
+		{
+			Rider::Xf step{};  // no turn, no shift, size 1
+			for (int k = a_between.count - 1; k >= 0; --k) {
+				step = ExtraBones::Put(step, ToXf(a_between.node[k]->local));
+			}
+			return step;
+		}
+
 		bool FindPoseBones(RE::NiAVObject* a_root)
 		{
 			auto&       pz = S().pose;
 			const auto& cfg = Cfg();
 			pz = Driver_PoseReset(pz);
 			pz.actorRoot = a_root;
-			std::string missing, wrongParent;
+			std::string missing, wrongParent, extra;
 			for (int i = 0; i < Rider::kLTwist1; ++i) {
 				const RE::BSFixedString name(cfg.boneNames[i].c_str());
 				pz.bones[i] = a_root->GetObjectByName(name);
@@ -4280,11 +4357,28 @@ namespace Driver
 			}
 			for (int i = 0; i < Rider::kLTwist1 && missing.empty(); ++i) {
 				const int par = Rider::DefaultParent(i);
-				if (par >= 0 && pz.bones[i]->parent != pz.bones[par]) {
+				if (par < 0) {
+					continue;
+				}
+				auto& between = pz.between[i];
+				if (!FindBetween(pz.bones[i], pz.bones[par], between)) {
 					wrongParent += " " + cfg.boneNames[i];
+				}
+				if (between.count) {
+					const auto step = StepOf(between);
+					extra += std::format("{}{} on", extra.empty() ? "" : "; ", cfg.boneNames[i]);
+					for (int k = 0; k < between.count; ++k) {
+						extra += std::format(" {}", between.node[k]->name.c_str());
+					}
+					if (step.t.Length() > 0.01f || std::fabs(step.s - 1.0f) > 0.001f || step.R.m[0][0] + step.R.m[1][1] + step.R.m[2][2] < 2.9999f) {
+						extra += std::format(" (moves it by {:.2f} units, size {:.3f}, turn {:.4f})", step.t.Length(), step.s, step.R.m[0][0] + step.R.m[1][1] + step.R.m[2][2]);
+					}
 				}
 			}
 			pz.ok = missing.empty() && wrongParent.empty() && pz.bones[Rider::kCOM]->parent;
+			if (!extra.empty()) {
+				REX::INFO("rider pose: a skeleton of another mod's, with bones of its own between hers: {}", extra);
+			}
 			if (pz.ok) {
 				REX::INFO("rider pose: all {} body bones found on the player's skeleton{}", static_cast<int>(Rider::kLTwist1),
 					pz.fingers ? " (and the 30 finger bones)" : "");
@@ -4701,7 +4795,7 @@ namespace Driver
 			// hips kept the game's animation: seen from outside its standing idle tilted her about 4.3 deg back (and swayed her a
 			// little), seen through her eyes it was the rest pose, so she sat further forward there. The tilt is now a setting
 			// (Params::hipsBackDeg, [Rider] HipsBackDeg), the same in both views.
-			const auto standing = sk.local;  // the game's own pose of her, as she'd stand
+			auto standing = sk.local;  // the game's own pose of her, as she'd stand
 			if (cfg.poseFromRest && std::size(Rider::kRestRot) == Rider::kBoneCount) {
 				if (pz.restMode < 0) {
 					float score[2]{};
@@ -4719,6 +4813,14 @@ namespace Driver
 					if (pz.bones[i] || pz.flat[i]) {
 						sk.local[i].R = RestRotation(i, pz.restMode);
 					}
+				}
+			}
+			std::array<Rider::Xf, Rider::kLTwist1> step{};
+			for (int i = 0; i < Rider::kLTwist1; ++i) {  // build 182
+				if (pz.between[i].count) {
+					step[i] = StepOf(pz.between[i]);
+					standing[i] = ExtraBones::Put(step[i], standing[i]);
+					sk.local[i] = ExtraBones::Put(step[i], sk.local[i]);
 				}
 			}
 
@@ -4841,7 +4943,7 @@ namespace Driver
 				if (!local) {
 					continue;
 				}
-				*local = FromXf(pz.pose[i], *local);
+				*local = FromXf(i < Rider::kLTwist1 && pz.between[i].count ? ExtraBones::Off(step[i], pz.pose[i]) : pz.pose[i], *local);
 				pz.written[i] = *local;
 			}
 			pz.haveWritten = true;
@@ -8139,11 +8241,12 @@ namespace Driver
 			const auto& names = Cfg().boneNames;
 			p.root = nullptr;
 			p.bones = {};
+			p.between = {};
 			p.flat = {};
 			for (int i = 0; i < Rider::kLTwist1; ++i) {
 				const int par = Rider::DefaultParent(i);
 				p.bones[i] = a_root->GetObjectByName(RE::BSFixedString(names[i].c_str()));
-				if (!p.bones[i] || !p.bones[i]->parent || (par >= 0 && p.bones[i]->parent != p.bones[par])) {
+				if (!p.bones[i] || !p.bones[i]->parent || (par >= 0 && !FindBetween(p.bones[i], p.bones[par], p.between[i]))) {
 					return "not a body like hers (other bones)";
 				}
 			}
@@ -8271,6 +8374,13 @@ namespace Driver
 				sk.local[i] = p.bones[i] || p.flat[i] ? ToXf(p.was[i]) : Rider::Xf{};
 				sk.local[i].R = RestRotation(i, std::max(pz.restMode, 0));
 			}
+			std::array<Rider::Xf, Rider::kLTwist1> step{};
+			for (int i = 0; i < Rider::kLTwist1; ++i) {  // build 182, as hers
+				if (p.between[i].count) {
+					step[i] = StepOf(p.between[i]);
+					sk.local[i] = ExtraBones::Put(step[i], sk.local[i]);
+				}
+			}
 			const auto     bike = ToXf(bikeRoot->world);
 			Rider::Targets t;
 			t.root = sk.root;
@@ -8289,7 +8399,7 @@ namespace Driver
 			const auto r = Rider::Solve(sk, t, Passenger::Posture(pr));
 			for (int i = 0; i < Rider::kBoneCount; ++i) {
 				if (const auto local = PassengerLocal(i)) {
-					*local = FromXf(r.local[i], *local);
+					*local = FromXf(i < Rider::kLTwist1 && p.between[i].count ? ExtraBones::Off(step[i], r.local[i]) : r.local[i], *local);
 				}
 			}
 			RefreshPassenger();
@@ -9498,7 +9608,7 @@ namespace Driver
 			const auto A = ToXf(actorRoot->world);
 			Mat3       rest = A.R.Transposed() * ToXf(comParent->world).R;  // the head standing, in her body's frame
 			for (const int i : { Rider::kCOM, Rider::kSpine1, Rider::kSpine2, Rider::kChest, Rider::kNeck, Rider::kHead }) {
-				rest = rest * RestTurn(i, pz.restMode);
+				rest = (pz.between[i].count ? rest * StepOf(pz.between[i]).R : rest) * RestTurn(i, pz.restMode);
 			}
 			const auto h = ToXf(head->world);
 			const Vec3 eye = h.t + h.R * (rest.Transposed() * (kEyeRest - kHeadRest) * h.s);
