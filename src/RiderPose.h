@@ -116,6 +116,7 @@ namespace Rider
 		Vec3 handOut[2]{ { 0, 0, 0 }, { 0, 0, 0 } };
 		// secondary motion (all optional)
 		Vec3  torsoUp{ 0, 0, 0 };   // where the upper body's "up" should point (0 = from Params::upright and the bike)
+		float along{ -1.0f };       // build 205: her upper body goes along with the bike (0 not, 1 all the way) as far as a hand that can't reach its grip needs, at least this far; < 0 = never
 		float pelvisLift{ 0.0f };   // units along the bike's up (bounce)
 		float extraLeanDeg{ 0.0f }; // added to Params::leanForwardDeg (acceleration/braking)
 		float headYawDeg{ 0.0f };   // head (and a little of the neck) looks this far into the curve, seen from the bike, + = left
@@ -203,6 +204,7 @@ namespace Rider
 		std::array<Xf, kBoneCount> local;  // posed local transforms (column form)
 		float armReachShort[2]{};          // how far the wrist stayed short of its target (units), left/right
 		float legReachShort[2]{};
+		float along{ 0.0f };               // build 205: how far her upper body went along with the bike (0..1)
 		// build 165, with a foot on the ground (world): its ankle, the foot, what its heel turns about and how far that is up
 		Vec3  ankle[2];
 		Mat3  foot[2];
@@ -225,6 +227,8 @@ namespace Rider
 		void RotateWorld(int a_bone, const Mat3& a_Q) { SetWorldRotation(a_bone, a_Q * world[a_bone].R); }
 		bool IsDescendant(int a_bone, int a_of) const;
 	};
+
+	constexpr float kAlongBackSec = 0.7f;  // build 205: with her hands reaching again she straightens up at this pace (from all the way; s)
 
 	// a_skel holds the animation pose (locals + root); returns the riding pose's locals
 	Result Solve(Skeleton a_skel, const Targets& a_t, const Params& a_p);

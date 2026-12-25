@@ -89,6 +89,15 @@ struct Settings
 	float tailOutHz{ 1.3f };          // ... it steps out and back on a spring this quick
 	float tailOutDamping{ 0.35f };    // ... and this damped (lower swings further past straight as it catches)
 
+	// [HandBrake] build 202: one button is the hand brake and the drift (Space, LB): the rear wheel locked while it's held
+	bool  handBrakeEnabled{ true };
+	float handBrakeForce{ 1100.0f };         // N: how hard the locked rear wheel slows the bike (the brake: 2500, both wheels)
+	float handBrakeSlideDeg{ 36.0f };        // how far the tail comes out at full steering, on dirt ...
+	float handBrakeSlideHardGround{ 0.65f }; // ... this share of it on hard ground
+	float handBrakeSlideHz{ 0.9f };          // ... on a spring this quick
+	float handBrakeSlideDamping{ 0.7f };     // ... and this damped
+	float handBrakeTurnG{ 0.75f };           // g sideways: what the front tyre alone turns the bike's path with meanwhile
+
 	// [Water] build 139: the wheels go through water to the bottom. Depth: from the bottom of the standing bike's wheels to the surface
 	float waterDeepM{ 1.3f };           // m: deeper than this the engine dies and she's off (1 in build 139; 1.3: where she begins to swim)
 	float waterDrag{ 170.0f };          // N per (m/s)^2 at 1 m deep: what the water holds the bike back with ...
@@ -263,7 +272,7 @@ struct Settings
 	std::uint32_t coreFormID{ 0x00075FE4 };      // AmmoFusionCore (Fallout4.esm)
 	float         coreDrainIdlePctPerMin{ 0.5f };      // build 37: was 1
 	float         coreDrainThrottlePctPerMin{ 2.5f };  // extra at full throttle
-	float         coreDrainPctPerKm{ 2.5f };     // full throttle at ~60 km/h: about 6 % a minute (a core lasts ~17 min)
+	float         coreDrainPctPerKm{ 2.5f };     // full throttle at the top speed (67 km/h): about 6 % a minute; since build 207 twice that (CoreDrain.h kNormal), so a core lasts ~9 min
 	std::uint32_t coreInsertSound{ 0x00074537 };   // NPCHumanPowerArmorBatteryInsert
 	std::uint32_t coreEmptySound{ 0x0007646F };    // UIPowerArmorBatteryLevelDepleted (no core / throttle with no power)
 	std::uint32_t coreDepletedSound{ 0x00087E1F }; // UIPowerArmorBatteryWindDown (the core runs out)
@@ -274,7 +283,7 @@ struct Settings
 	float footDownTiltDeg{ 6.0f };   // build 160: how far the bike tips at a stop, her foot on the ground (Arli: "Build it at 6°"); 0 = off, both feet stay on the pegs
 	bool  passenger{ true };         // build 158: her companion rides along behind her (read at start too: 0 = the game is left as it is)
 	float hitDamage{ 1.0f };         // build 157: what riding into an enemy does to it, times this; 0 = she rides through everyone, as before
-	float wheelsOldKm{ 75.0f };      // km of riding that wear a set of wheels out, 0 = they don't wear
+	float wheelsOldKm{ 75.0f };      // km of riding that wear a set of wheels out, 0 = they don't wear; since build 216 half as fast again, and more by spinning and sliding (TyreWear.h)
 	float wheelsPreWarKm{ 150.0f };
 	bool  dustEnabled{ true };
 	float dustScale{ 1.0f };
@@ -282,6 +291,9 @@ struct Settings
 	float dustHardMinKmh{ 35.0f };     // on roads and other hard ground (not terrain): only a light puff above this
 	float dustTrailMinKmh{ 15.0f };    // the lingering trail (dirt and grass only)
 	float dustLandingSec{ 0.6f };      // a puff for this long after landing from a jump
+	bool  dustClouds{ true };          // build 203: the big clouds beside the front tyre and a sliding rear tyre's dust (Dust.h); 0 = the dust as up to build 202
+	float dustCloudMinKmh{ 20.0f };    // the clouds begin at this speed (loose ground only)
+	float dustCloudSize{ 1.0f };       // how big, times that
 	int keyReload{ 0x79 };    // F10
 	// driving's second set of keys; the first is the game's own movement keys (build 152, GameKeys.h)
 	int keyThrottle{ 0x26 };  // Up

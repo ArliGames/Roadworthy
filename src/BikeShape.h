@@ -26,6 +26,9 @@ namespace BikeShape
 	// gaps: the part it comes closest to.
 	Order Along(const Vec& a_at, const Vec& a_way);
 
+	// Build 184: how far along a line the first of the bike's surfaces is, in lengths of a_way; a very large number: it meets none.
+	float First(const Vec& a_from, const Vec& a_way);
+
 	// all parts, the nearest first
 	Order Around(const Vec& a_at);
 

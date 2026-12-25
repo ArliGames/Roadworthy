@@ -5,7 +5,8 @@ Roadworthy is a rideable motorcycle for Fallout 4 (1.11.240, F4SE 0.7.9), by Arl
 **To play, you don't need anything from here.** Get the mod from [its page on Nexus Mods](https://www.nexusmods.com/fallout4/mods/113013).
 Questions and bug reports are welcome there too.
 
-Each released version has its tag here (`v1.0.0` and so on), with the source that version's DLL was built from.
+Each version here has its tag (`v1.0.0` and so on), with the source that version's DLL was built from. Some versions were
+skipped here; the next one after them has all that changed in between.
 
 ## License
 

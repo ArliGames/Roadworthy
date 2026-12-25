@@ -92,7 +92,7 @@ namespace MountMove
 	inline constexpr float kStands = 0.4f;     // s: the last of it goes over into the pose the game has her stand in there
 	inline constexpr float kFeetOff = 12.0f;   // units (17 cm): so far from where the movement has them she sets her feet down, to have them where that pose does
 	inline constexpr float kDrop = 4.0f;       // units (6 cm) she comes down at most to ground that is too low for her leg; from there her foot reaches it as she gets off the seat
-	inline constexpr float kInAFight = 1.25f;  // so much faster (Arli: "maybe slightly faster if in combat?")
+	inline constexpr float kInAFight = 1.25f;  // so much faster (Arli: "maybe slightly faster if in combat?"); since build 209 getting on too
 
 	struct Standing
 	{

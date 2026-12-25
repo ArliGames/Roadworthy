@@ -59,6 +59,11 @@ namespace BikeLook
 			{ "Materials\\Roadworthy\\MC_Decal_Waxed_Sunset.BGSM", "Materials\\Roadworthy\\MC_Decal_Paint_Sunset.BGSM" }, { "Materials\\Roadworthy\\MC_WornDecal_Waxed_Sunset.BGSM", "Materials\\Roadworthy\\MC_WornDecal_Paint_Sunset.BGSM" } },
 		{ "Nuka-Girl", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_NukaGirl.BGSM", "Materials\\Roadworthy\\MC_Paint_NukaGirl.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_NukaGirl.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_NukaGirl.BGSM" },
 			{ "Materials\\Roadworthy\\MC_Decal_Waxed_NukaGirl.BGSM", "Materials\\Roadworthy\\MC_Decal_Paint_NukaGirl.BGSM" }, { "Materials\\Roadworthy\\MC_WornDecal_Waxed_NukaGirl.BGSM", "Materials\\Roadworthy\\MC_WornDecal_Paint_NukaGirl.BGSM" } },
+		// build 201: the paints of the Hot Rodder magazines, offered once the issue has been read (IssueFor below); made by tools\paint\hotrodder
+		{ "Hot Rod Flames", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_HotRodFlames.BGSM", "Materials\\Roadworthy\\MC_Paint_HotRodFlames.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_HotRodFlames.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_HotRodFlames.BGSM" } },
+		{ "Classic Flames", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_ClassicFlames.BGSM", "Materials\\Roadworthy\\MC_Paint_ClassicFlames.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_ClassicFlames.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_ClassicFlames.BGSM" } },
+		{ "Hot Rod Shark", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_HotRodShark.BGSM", "Materials\\Roadworthy\\MC_Paint_HotRodShark.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_HotRodShark.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_HotRodShark.BGSM" } },
+		{ "Hot Rod Pink", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_HotRodPink.BGSM", "Materials\\Roadworthy\\MC_Paint_HotRodPink.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_HotRodPink.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_HotRodPink.BGSM" } },
 	};
 
 	inline constexpr Finish kMetalFinishes[]{
@@ -76,18 +81,69 @@ namespace BikeLook
 
 	// Build 135: what the Modify screen offers, in its order: places in the lists above. A finish that is taken out keeps its place there, as the
 	// number is in saves; a bike that wears it gets another one instead when the save is loaded.
-	inline constexpr std::uint8_t kPanelsOffered[]{ 0, 1, 12, 3, 4, 13, 5, 14, 11, 9, 10, 15, 16, 17, 18, 19 };
+	inline constexpr std::uint8_t kPanelsOffered[]{ 0, 1, 12, 3, 4, 13, 5, 14, 11, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
 	inline constexpr std::uint8_t kMetalOffered[]{ 0, 1, 2, 3 };
 	inline constexpr std::uint8_t kGreen = 3, kOlive = 8;
 	inline constexpr std::uint8_t kMustard = 2, kMidnightBlue = 5, kPlum = 6, kCream = 7, kWhite = 11, kOrange = 12;  // build 149: mustard, plum and cream taken out
 
-	constexpr std::span<const std::uint8_t> OfferedOn(std::size_t a_part)
+	// Build 201 (Arli's idea): the magazines that teach the power armor's Hot Rodder paints teach the motorcycle's too. Reading one sets a stage of the
+	// game's quest for all magazines, and that is all that is looked at (ModifyMenu.cpp ReadIssues): nothing of ours is saved for it, no record of the
+	// game's is changed, and the issues read before the mod was there count.
+	inline constexpr std::size_t kHotRodFlames = 20, kClassicFlames = 21, kHotRodShark = 22, kHotRodPink = 23;  // of the panels' finishes
+	inline constexpr std::uint32_t kPerksQuest = 0x0004A09E;                                                    // in Fallout4.esm
+	struct Issue
 	{
-		return a_part == kPanels ? std::span<const std::uint8_t>{ kPanelsOffered } : std::span<const std::uint8_t>{ kMetalOffered };
+		const char*   name;
+		std::uint16_t stage;
+		std::uint32_t message;  // build 214: what the game says as it is picked up (HotRodder.h), in Fallout4.esm
+	};
+	inline constexpr Issue            kIssues[]{ { "Flame Job!", 1520, 0x002049E4 }, { "Shark Paint Schemes!", 1500, 0x002049E2 }, { "Hot Pink!", 1510, 0x002049E3 } };
+	inline std::atomic<std::uint32_t> issuesRead{ 0 };  // one bit per issue; looked up each time the Modify screen opens, so it stands still while the list is open
+
+	// the issue a finish is learned from; none: -1
+	constexpr int IssueFor(std::size_t a_part, std::size_t a_finish)
+	{
+		if (a_part == kPanels) {
+			switch (a_finish) {
+			case kHotRodFlames:
+			case kClassicFlames:
+				return 0;
+			case kHotRodShark:
+				return 1;
+			case kHotRodPink:
+				return 2;
+			}
+		}
+		return -1;
+	}
+
+	// the lines of a part's list: a paint whose issue hasn't been read isn't there, as at the power armor station
+	struct Offered
+	{
+		std::array<std::uint8_t, std::size(kPanelsOffered)> finish{};
+		std::size_t                                         count{ 0 };
+
+		constexpr std::size_t         size() const { return count; }
+		constexpr std::uint8_t        operator[](std::size_t a_row) const { return finish[a_row]; }
+		constexpr const std::uint8_t* begin() const { return finish.data(); }
+		constexpr const std::uint8_t* end() const { return finish.data() + count; }
+	};
+	static_assert(std::size(kMetalOffered) <= std::size(kPanelsOffered));
+
+	inline Offered OfferedOn(std::size_t a_part)
+	{
+		Offered    list;
+		const auto known = issuesRead.load();
+		for (const auto f : a_part == kPanels ? std::span<const std::uint8_t>{ kPanelsOffered } : std::span<const std::uint8_t>{ kMetalOffered }) {
+			if (const int issue = IssueFor(a_part, f); issue < 0 || known & (1u << issue)) {
+				list.finish[list.count++] = f;
+			}
+		}
+		return list;
 	}
 
 	// the line of the Modify screen a finish is on; the first one if it isn't offered
-	constexpr int RowOf(std::size_t a_part, std::size_t a_finish)
+	inline int RowOf(std::size_t a_part, std::size_t a_finish)
 	{
 		const auto offered = OfferedOn(a_part);
 		for (std::size_t i = 0; i < offered.size(); ++i) {
@@ -142,24 +198,27 @@ namespace BikeLook
 
 	// the material file each part wears, and after the parts the lettering's (nothing = not shown)
 	inline constexpr std::size_t kLettering = kParts;  // a place in Files, not a part: it belongs to the panels
-	using Files = std::array<const char*, kParts + 1>;
+	inline constexpr std::size_t kBagsBody = kParts + 1, kBagsStraps = kParts + 2, kBagsSteel = kParts + 3;  // build 185: the saddlebags' (Bags.h), as the lettering's
+	using Files = std::array<const char*, kParts + 4>;
 	// Build 167: what a model of the bike wears before it was given its look: not known, so everything is put on once, the lettering's being hidden too.
 	// Up to build 166 a model seen for the first time after a load was taken for a new one, as the mesh is made (all old, no lettering). But a load of a
 	// save from the same place keeps the model it has, with what it wore: Nuka-Girl's lettering stayed on a black tank (Arli, build 166, Test 1).
 	inline constexpr const char* kNotKnown = "not known";
-	inline constexpr Files       kNothingKnown{ kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown };
+	inline constexpr Files       kNothingKnown{ kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown };
+	static_assert(kNothingKnown.back() == kNotKnown);  // none left out
 
 	// The Modify screen runs on the game's helper threads, the bike's 3D is changed on the main thread.
 	inline std::atomic<Look> fitted{};  // what is on the bike; this is what gets saved
 	inline std::atomic<Look> shown{};   // what its 3D should wear: the same, or the choice being looked at in the Modify screen
 
 	// ------------------------------------------------------------------ what it costs (agreed with Arli, 2026-12-12)
-	// In the game's components, taken from the junk she carries. Build 76: four for the headlight (Headlight.h); build 148: gold.
-	enum Component : std::size_t { kSteel, kAluminum, kGears, kScrews, kSprings, kRubber, kOil, kAdhesive, kCloth, kAcid, kCopper, kFiberOptics, kNuclear, kCircuitry, kGold, kComponents };
+	// In the game's components, taken from the junk she carries. Build 76: four for the headlight (Headlight.h); build 148: gold; build 185: leather (Bags.h).
+	enum Component : std::size_t { kSteel, kAluminum, kGears, kScrews, kSprings, kRubber, kOil, kAdhesive, kCloth, kAcid, kCopper, kFiberOptics, kNuclear, kCircuitry, kGold, kLeather, kFertilizer, kComponents };
 	inline constexpr std::array<std::uint32_t, kComponents> kComponentForms{  // in Fallout4.esm
 		0x0001FABD, 0x0001FA91, 0x0001FAB0, 0x0003D294, 0x0001FABC, 0x0001FAB9, 0x0001FAB4, 0x0001FAA5, 0x001223C7, 0x0001FA8C,
-		0x0001FA9C, 0x0001FAA0, 0x0001FAB3, 0x0001FA9B, 0x0001FAA6
+		0x0001FA9C, 0x0001FAA0, 0x0001FAB3, 0x0001FA9B, 0x0001FAA6, 0x0001FAAE, 0x0005A0C7
 	};
+	static_assert(kComponentForms.back() != 0);
 
 	struct Need
 	{
@@ -183,7 +242,7 @@ namespace BikeLook
 	inline constexpr std::size_t kPreWar = 1, kGoldPlating = 2, kBlackChromePlating = 3;  // of the metal's finishes
 	inline constexpr Need        kGoldPlatingCost[]{ { kGold, 3 }, { kAcid, 2 } };
 	inline constexpr Need        kBlackChromePlatingCost[]{ { kAluminum, 3 }, { kAcid, 2 } };
-	static_assert(std::size(kPanelFinishes) == kNukaGirl + 1 && std::size(kMetalFinishes) == kBlackChromePlating + 1);
+	static_assert(std::size(kPanelFinishes) == kHotRodPink + 1 && std::size(kMetalFinishes) == kBlackChromePlating + 1);
 
 	// the pre-war parts that have been built, one bit per part: they stay hers and can be put on and taken off for free. Saved.
 	inline std::atomic<std::uint32_t> built{ 0 };

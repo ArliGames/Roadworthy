@@ -31,10 +31,14 @@ namespace Platform
 		float leftX{ 0.0f };         // -1..1, deadzone applied
 		float leftTrigger{ 0.0f };   // 0..1
 		float rightTrigger{ 0.0f };  // 0..1
-		bool  a{ false };            // A button (activate)
-		bool  b{ false };            // B button (the Pip-Boy: held while riding, the headlight; build 76)
+		std::uint16_t buttons{ 0 };  // XInput's, a bit each (GameKeys::PadDown says which is which; up to build 190 A and B)
+		std::uint8_t  rawLeft{ 0 }, rawRight{ 0 };  // the triggers as they come, 0..255 (for the log)
 	};
 
-	// first connected XInput controller
-	Pad ReadPad();
+	// The controller in this slot (0 to 3; < 0 = none), asked of the XInput file the game itself has loaded. Build 191: up to 190 it was the first
+	// one connected, looked for anew each time and in another file (xinput1_4), which need not be the one the game plays with.
+	Pad ReadPad(int a_slot);
+
+	// how many controllers are connected, whichever the game uses (for the log)
+	int CountPads();
 }

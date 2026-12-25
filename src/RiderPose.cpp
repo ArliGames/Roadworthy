@@ -261,7 +261,7 @@ namespace Rider
 		UpdateWorld(a_bone);
 	}
 
-	Result Solve(Skeleton s, const Targets& t, const Params& p)
+	static Result SolveWith(Skeleton s, const Targets& t, const Params& p, float a_along)
 	{
 		Result r;
 		// 0. her hips tilted back (Params::hipsBackDeg): COM's parent is her own frame (X right, Y forward, Z up), so + about X takes her
@@ -309,6 +309,9 @@ namespace Rider
 		Vec3 torsoUp = t.torsoUp;
 		if (torsoUp.Length() < 0.5f) {
 			torsoUp = up + (kWorldUp - up) * p.upright;
+		}
+		if (a_along > 0.0f) {  // build 205, see Solve
+			torsoUp = torsoUp.Normalized() * (1.0f - a_along) + up * a_along;
 		}
 		const Mat3 U = RotationFromTo(up, torsoUp.Normalized());
 		Vec3       rightH = right - kWorldUp * VMath::Dot(right, kWorldUp);
@@ -507,6 +510,51 @@ namespace Rider
 		}
 
 		r.local = s.local;
+		return r;
+	}
+
+	// Build 205: in a slide the bars point against the lean (build 202). She keeps her upper body more upright than the bike, so the grip on the
+	// low side went out of her arm's reach, by up to 13 cm, the collarbone's swing used up. Then she goes along with the bike just as far as
+	// that arm needs, and comes back up gently (Driver.cpp, kAlongBackSec). With both hands reaching, the pose is what it always was.
+	Result Solve(Skeleton s, const Targets& t, const Params& p)
+	{
+		constexpr float kReached = 0.01f;  // units: a tenth of a millimetre
+		const auto      misses = [](const Result& a_r) { return std::max(a_r.armReachShort[0], a_r.armReachShort[1]); };
+		float           lo = std::clamp(t.along, 0.0f, 1.0f), hi = 1.0f;
+		Result          r = SolveWith(s, t, p, lo);
+		r.along = lo;
+		float short0 = misses(r);
+		if (t.along < 0.0f || short0 <= kReached) {
+			return r;
+		}
+		// along the line through the last two tries that missed, to where half of kReached is left; a try that reaches with room to spare is
+		// the upper end. Three or four tries as a rule.
+		float at = std::min(lo + short0 / 14.0f, hi);
+		for (int i = 0; i < 14; ++i) {
+			r = SolveWith(s, t, p, at);
+			r.along = at;
+			const float miss = misses(r);
+			if (miss > 0.0f && miss <= kReached) {
+				break;
+			}
+			if (miss <= 0.0f) {
+				hi = at;
+			} else if (at >= hi) {
+				break;  // all of it: the nearest she gets
+			} else {
+				const float slope = (short0 - miss) / (at - lo);
+				lo = at;
+				short0 = miss;
+				at = slope > 0.0f ? std::min(at + (miss - 0.5f * kReached) / slope, 1.0f) : hi;
+				if (at < hi || hi >= 1.0f) {
+					continue;
+				}
+			}
+			if (hi - lo < 0.0005f) {
+				break;
+			}
+			at = (lo + hi) * 0.5f;
+		}
 		return r;
 	}
 }

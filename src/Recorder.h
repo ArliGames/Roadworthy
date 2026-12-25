@@ -47,6 +47,7 @@ namespace Recorder
 		float         fallTime{ 0.0f };
 		std::uint32_t ccFlags{ 0 };
 		bool          inserting{ false };  // fusion core going in (the right hand follows the insert, not its grip)
+		bool          moving{ false };     // build 184: a movement of getting on or off is running (every point moves on purpose)
 		bool          gotOff{ false };     // build 79b: a frame of the seconds after she got off (the recorder keeps going a little)
 		bool          valid{ false };      // bike and rider bones were there
 		// filled in by Push

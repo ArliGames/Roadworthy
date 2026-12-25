@@ -9,6 +9,7 @@
 namespace Holotape
 {
 	// Crashes, landings and riding wear the parts down. Off: nothing is taken any more, what is worn stays worn until it's repaired.
+	// Build 194, Arli: on Survival this is always on and the core use below always normal; the menu says so.
 	bool Damage();
 
 	// Build 137, Arli's idea ("a bit too shiny for the wasteland"): "Bike Look", clean or weathered, for every finish on the bike. Only the look:
@@ -16,7 +17,7 @@ namespace Holotape
 	bool Weathered();
 
 	// Build 138: "Fusion Core Use", how fast riding drains a core: 1 (Normal), 0.5 (Low) or 0 (None). On top of what the engine itself uses
-	// (BikeWear::CoreUse). A core has to be in either way.
+	// (BikeWear::CoreUse). A core has to be in either way. Build 207: normal is twice what it was (CoreDrain.h), so low is what normal was.
 	float CoreUse();
 
 	// Build 138: "Map Marker": the bike's icon on the Pip-Boy map. The game makes the map's list anew at every turn to another page or tab
@@ -30,10 +31,18 @@ namespace Holotape
 	// Build 173, Arli: "Companion Riding", on as it comes: whether a companion gets on behind her ([Ride] Passenger=0 in the ini takes the whole thing out)
 	bool CompanionRides();
 
+	// Since build 211 the next two are in a menu of their own, "Getting On and Off"
 	// Build 179, Arli: "Mounting Animations", on as it comes: getting on seen as a movement (MountMove.h), and since build 181 getting off; off: at once, as up to build 178
 	bool MountAnimations();
 	// Build 180, Arli: "A single click button dismount option instead of the current hold"; holding as it comes (GetOffButton.h)
 	bool GetsOffOnPress();
+	// Build 189, Arli: "make the flame effect a toggle in the settings": "Exhaust Flame", on as it comes (Flame.h); off: no flame, no light, no sound
+	bool ExhaustFlame();
+	// Build 198, Arli: "you're right about the settings option toggle": "Controller Rumble", on as it comes (Rumble.h)
+	// Build 199, Arli: "maybe we should have a Normal and Low setting in addition to off": how strong, 0 = off
+	float ControllerRumble();
+	// Build 210, a player's wish: "Engine Sound", Normal as it comes, or Loud, 4 dB more (Driver.cpp EngineAttenuation)
+	bool LoudEngine();
 
 	std::string Described();  // all of them as they are now, for the log
 
@@ -48,8 +57,7 @@ namespace Holotape
 	void          RestoreRecovery(float a_days);
 
 	void Register();            // once all plugins are loaded
-	void GiveIfMissing();       // getting on the bike (or as the quest's reward): she finds the holotape in her pockets if she hasn't got it; build 169: also one she lost
-	bool Keeps(const void* a_thing, std::uint32_t a_count);  // build 170: is this her only settings tape? Then it can't be dropped, stored or sold (Driver.cpp, InstallKeepTapeHooks)
+	void GiveOnce();            // getting on the bike (or as the quest's reward): she finds the holotape in her pockets, once; a new one she can make (build 194)
 	std::uint32_t Saved();      // for the co-save
 	void Restore(std::uint32_t a_saved);  // 0 = as it comes: damage on, a clean look, normal core use, on the map, not given yet
 }

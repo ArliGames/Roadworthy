@@ -73,11 +73,15 @@ namespace Moto
 		_steer = 0.0f;
 		_steerAngle = 0.0f;
 		_prevSteerAngle = 0.0f;
+		_counterSteer = 0.0f;
 		_spin = 0.0f;
 		_held = false;
+		_burnout = _rollFrom = 0.0f;
 		_swing = 0.0f;
 		_drift = _driftRate = 0.0f;
 		_wasHeld = false;
+		_lock = _locked = 0.0f;
+		_wasLock = false;
 		_standTilt = 0.0f;
 		_standing = false;
 		for (auto& c : _wheelComp) {
@@ -330,6 +334,16 @@ namespace Moto
 		const float steerAngle = _steer * _s.maxSteerDeg * _parts.steer * kDeg * reduce;
 		_steerAngle = steerAngle;
 
+		// Build 202, the hand brake (Arli: "Sounds right"; PROGRESS.md section 6): one button for it and the drift, as in Days Gone. Held, the
+		// rear wheel is locked: it slides, so the tail steps out to where the steering says, only the front tyre still turns the bike, and it
+		// slows down half as hard as with the brake. Let go, the tyre grips and the bike goes where its nose points. Without the button _lock is
+		// 0 and every line below is as before, number for number.
+		const bool rearBrake = _s.handBrakeEnabled && a_input.rearBrake && !a_input.handbrake;
+		_lock = rearBrake ? std::min(_lock + a_h / 0.1f, 1.0f) : std::max(_lock - a_h / 0.15f, 0.0f);
+		_locked = 0.0f;
+		const bool letGo = _wasLock && !rearBrake;
+		_wasLock = rearBrake;
+
 		Vec3 force{ 0, 0, -_s.mass * _s.gravity };
 		Vec3 torque{};
 
@@ -338,6 +352,8 @@ namespace Moto
 		const float above = std::max(_s.rayStartAbove, 0.05f);
 		const float tyreShare = 1.0f - _s.assist;
 		const float mu = _s.mu * _parts.grip;
+
+		float counterAim = _lock > 0.0f ? _counterSteer : 0.0f;  // build 204: with no tyre on the ground the bars stay as they are
 
 		int   contacts = 0;
 		int   nearCount = 0;
@@ -413,7 +429,7 @@ namespace Moto
 				Vec3 f = wheelFwd - n * VMath::Dot(wheelFwd, n);
 				f = f.Length() > 0.1f ? f.Normalized() : fwd;
 				const Vec3 lat = VMath::Cross(n, f).Normalized();
-				const float fLat = Clamp(-_s.corneringStiffness * VMath::Dot(vp, lat), -mu * fn, mu * fn) * tyreShare;
+				const float fLat = Clamp(-_s.corneringStiffness * VMath::Dot(vp, lat), -mu * fn, mu * fn) * tyreShare * (front ? 1.0f : 1.0f - _lock);
 				wheelForce += lat * fLat;
 			}
 
@@ -503,8 +519,13 @@ namespace Moto
 		// Brake and throttle together at a standstill: the front brake holds the bike while the engine revs, and from
 		// half throttle the rear tyre spins. The normal drive, brake and reverse forces are off meanwhile. It stays held
 		// until the brake is let go, so the bike doesn't reverse between two blips of the throttle.
-		const bool braking = _s.spinEnabled && !a_input.handbrake && a_input.brake > 0.2f;
+		// Build 190 (Arli: the revs sank while braking with the throttle floored and only came up again, with the tyre spinning, once the
+		// bike stood still): it begins while the bike still rolls. The front brake slows the bike, the rear wheel keeps turning: as fast
+		// as when the brake came on (at least MaxKmh), going down to MaxKmh by the stop, so the tyre slips more and more. How far it is
+		// on the way from riding to the burnout is _burnout, 0 to 1. The brake and the drive push the bike exactly as before.
+		const bool braking = _s.spinEnabled && !a_input.handbrake && !rearBrake && a_input.brake > 0.2f;
 		bool       released = false;  // build 121: L2 let go mid-burnout this step
+		bool       rolling = false;   // build 190: braking with the throttle open, still rolling
 		{
 			const Vec3 v = _cur.vel - gN * VMath::Dot(_cur.vel, gN);
 			_held = braking && contacts > 0 && (_held || (a_input.throttle > 0.0f && v.Length() < 0.7f));
@@ -514,9 +535,22 @@ namespace Moto
 			// how fast the tyre turns: the bike's own driving force doesn't depend on it, so riding stays the same
 			const float vF = VMath::Dot(_cur.vel, gf);
 			float       want = 0.0f;
+			const float from = Clamp(_s.spinFromThrottle, 0.0f, 0.95f);
+			const float open = Clamp((a_input.throttle - from) / (1.0f - from), 0.0f, 1.0f);
+			const float most = _s.spinMaxKmh / 3.6f;
+			rolling = braking && !_held && contacts > 0 && a_input.power && a_input.throttle > 0.0f && vF > -0.5f;
+			_rollFrom = rolling ? std::max({ _rollFrom, vF, most, 0.1f }) : 0.0f;
+			_burnout = _held ? 1.0f : rolling ? 1.0f - Clamp(vF / _rollFrom, 0.0f, 1.0f) : 0.0f;
 			if (_held) {
-				const float from = Clamp(_s.spinFromThrottle, 0.0f, 0.95f);
-				want = _s.spinMaxKmh / 3.6f * Clamp((a_input.throttle - from) / (1.0f - from), 0.0f, 1.0f);
+				want = most * open;
+			} else if (rolling) {
+				want = std::max(0.0f, (_rollFrom + (most - _rollFrom) * _burnout) * open - std::max(vF, 0.0f));
+			} else if (rearBrake) {
+				// build 202: the engine keeps the tyre turning against the hand brake, and the slide going, as long as the bike rolls
+				const float rolls = Clamp((vF - 1.0f) / 2.0f, 0.0f, 1.0f);
+				const float gas = a_input.power ? Clamp(a_input.throttle / 0.3f, 0.0f, 1.0f) * rolls : 0.0f;
+				want = _s.spinEnabled && contacts > 0 ? gas * a_input.throttle * _s.tailOutSpinMS : 0.0f;
+				_locked = _lock * (1.0f - gas);
 			} else if (_s.spinEnabled && contacts > 0 && a_input.throttle > 0.9f && a_input.brake <= 0.0f && vF > -0.5f) {
 				want = std::max(0.0f, (a_input.loose ? _s.spinLooseKmh : _s.spinRoadKmh) / 3.6f - std::max(vF, 0.0f));
 			}
@@ -559,7 +593,8 @@ namespace Moto
 			float fLong = 0.0f;
 			if (a_input.throttle > 0.0f) {
 				if (vF > -0.5f) {
-					fLong += a_input.throttle * _s.maxDriveForce * _parts.drive * std::max(0.0f, 1.0f - std::fabs(vF) / maxSpeed);
+					fLong += a_input.throttle * _s.maxDriveForce * _parts.drive * std::max(0.0f, 1.0f - std::fabs(vF) / maxSpeed) *
+							 (1.0f - _lock * (1.0f - Clamp((vF - 1.0f) / 2.0f, 0.0f, 1.0f)));  // build 202: standing, the hand brake holds it
 				} else {
 					fLong += a_input.throttle * _s.brakeForce;  // rolling backwards: throttle brakes first
 				}
@@ -567,12 +602,15 @@ namespace Moto
 			if (a_input.brake > 0.0f) {
 				if (vF > 0.5f) {
 					fLong -= a_input.brake * _s.brakeForce;
-				} else if (!a_input.power || (braking && a_input.throttle > 0.0f)) {
+				} else if (!a_input.power || rearBrake || (braking && a_input.throttle > 0.0f)) {
 					fLong -= a_input.brake * _s.brakeForce * Clamp(vF / 0.5f, -1.0f, 1.0f);  // both pressed, or no power: a brake, not reverse
 				} else {
 					fLong -= a_input.brake * _s.reverseForce * std::max(0.0f, 1.0f - std::fabs(vF) / (maxSpeed * 0.3f));
 				}
 			}
+			// build 202: a locked tyre drags against the way it slides, not against the way the bike points: part of it is sideways
+			const float drag = _lock * _s.handBrakeForce / std::max(std::hypot(vF, vL), 0.5f);  // N per m/s
+			fLong -= drag * vF;
 			fLong -= _s.rollingResistance * totalLoad * Clamp(vF / 0.3f, -1.0f, 1.0f);
 			// Build 119, engine braking (Arli agreed, 2026-12-17): with the throttle closed the running engine holds the bike
 			// back through the rear tyre, as a real one in gear does, so letting go slows it and the throttle alone sets the
@@ -587,6 +625,9 @@ namespace Moto
 			}
 			float dvF = Clamp(fLong / _s.mass * a_h, -budget, budget) * grip;
 			_longDemand = std::fabs(fLong) / std::max(mu * _s.mass * _s.gravity, 1.0f);
+			if (_locked > 0.5f && std::fabs(vF) > 0.5f) {
+				_longDemand = std::max(_longDemand, 1.0f);  // build 202: the locked tyre skids (for the sound)
+			}
 			_sideSlide = std::fabs(vL);
 
 			// Build 121, the tail steps out (Arli: "Build it"; PROGRESS.md section 6, 4d idea 3): while the rear tyre spins
@@ -599,18 +640,31 @@ namespace Moto
 			// drift angle instead of at none, and the turning assist turns the bike with it. Without spin it stays at 0 and
 			// riding is as before, number for number.
 			float driftL = 0.0f, driftYaw = 0.0f;
-			if (_s.tailOutMaxDeg > 0.0f) {
+			if (_s.tailOutMaxDeg > 0.0f || _lock > 0.0f) {
 				const float most = _s.maxYawRateDeg * kDeg;
 				const float pathYaw = Clamp(vF * std::tan(steerAngle) / std::max(_s.wheelbase, 0.1f), -most, most);
-				const float loss = Clamp(_spin / std::max(_s.tailOutSpinMS, 0.1f), 0.0f, 1.0f) * (a_input.loose ? 1.0f : _s.tailOutHardGround);
+				const float loss = Clamp(_spin / std::max(_s.tailOutSpinMS, 0.1f), 0.0f, 1.0f) * (a_input.loose ? 1.0f : _s.tailOutHardGround) *
+								   (rolling ? _burnout : 1.0f);  // build 190: a tap of the brake in a turn, the throttle held, doesn't throw the tail out
 				if (released && loss > 0.0f) {
 					_driftRate = VMath::Dot(_cur.angVel, gN) - pathYaw;
 					_drift = 0.0f;
 				}
 				const float side = Clamp(vF * pathYaw / std::max(_s.tailOutFullAtG * mu * _s.gravity, 0.1f), -1.0f, 1.0f);
-				const float aim = loss * _s.tailOutMaxDeg * kDeg * side;
-				const float w = 6.2831853f * std::max(_s.tailOutHz, 0.1f);
-				_driftRate += (w * w * (aim - _drift) - 2.0f * _s.tailOutDamping * w * _driftRate) * a_h;
+				float aim = loss * _s.tailOutMaxDeg * kDeg * side;
+				float w = 6.2831853f * std::max(_s.tailOutHz, 0.1f), damping = _s.tailOutDamping;
+				if (rearBrake) {
+					// build 202: with the rear wheel locked the steering itself says how far, all of it from 16 km/h; the keys are all or
+					// nothing, so full steering is the most it goes
+					aim = _steer * _s.handBrakeSlideDeg * kDeg * (a_input.loose ? 1.0f : _s.handBrakeSlideHardGround) * Clamp((vF - 1.5f) / 3.0f, 0.0f, 1.0f);
+					w = 6.2831853f * std::max(_s.handBrakeSlideHz, 0.1f);
+					damping = _s.handBrakeSlideDamping;
+				} else if (letGo) {
+					// the tyre grips: the nose stays where it points and the bike's path comes round to it (the grip below), but for what a
+					// tyre still spinning holds out
+					_drift = Clamp(_drift, -std::fabs(aim), std::fabs(aim));
+					_driftRate = 0.0f;
+				}
+				_driftRate += (w * w * (aim - _drift) - 2.0f * damping * w * _driftRate) * a_h;
 				_drift = Clamp(_drift + _driftRate * a_h, -1.0f, 1.0f);
 				if (aim == 0.0f && std::fabs(_drift) < 1e-4f && std::fabs(_driftRate) < 1e-3f) {
 					_drift = _driftRate = 0.0f;  // settled: exactly as without it again
@@ -620,7 +674,9 @@ namespace Moto
 			}
 
 			// sideways: cancel a share of the slide each step, within the friction budget (build 121: down to the tail's drift)
-			float dvL = Clamp((driftL - vL) * std::min(1.0f, _s.gripRate * a_h), -budget, budget) * _s.assist * grip;
+			const float budgetL = _lock > 0.0f ? budget * (1.0f - _lock * (1.0f - Clamp(_s.handBrakeTurnG, 0.1f, 1.0f))) : budget;  // build 202: the front tyre alone
+			float dvL = Clamp((driftL - vL) * std::min(1.0f, _s.gripRate * a_h), -budgetL, budgetL) * _s.assist * grip;
+			dvL -= drag * vL / _s.mass * a_h * grip;  // build 202: 0 without the hand brake
 
 			// Standing still: real friction takes up all of the push, as long as the tyres can hold it. (Everything
 			// above only gets stronger with speed, so on any slope the bike slid until the two were equal and never
@@ -628,9 +684,10 @@ namespace Moto
 			// speed is braked away gently and the brake held, like at a traffic light, unless the bike stands on a
 			// slope of more than holdSlopeDeg nose to tail: there it rolls. With no power it stays put on any slope.
 			constexpr float kStandMS = 0.5f, kStopMS2 = 1.5f;
-			standing = a_input.handbrake || (!a_input.power && std::hypot(vF, vL) < kStandMS) ||
+			standing = a_input.handbrake || ((!a_input.power || rearBrake) && std::hypot(vF, vL) < kStandMS) ||
 					   (a_input.throttle <= 0.0f && a_input.brake <= 0.0f && std::hypot(vF, vL) < kStandMS && std::fabs(fwd.z) <= std::sin(_s.holdSlopeDeg * kDeg));
 			if (standing) {
+				_locked = _lock;  // build 202
 				_drift = _driftRate = 0.0f;
 				driftYaw = 0.0f;
 				const float wasF = VMath::Dot(velBefore, gf), wasL = VMath::Dot(velBefore, gl);
@@ -640,6 +697,13 @@ namespace Moto
 				const float hold = _s.mu * totalLoad / _s.mass * a_h;
 				dvF = Clamp(wantF - vF, -hold, hold);
 				dvL = Clamp(wantL - vL, -hold, hold);
+			}
+			counterAim = 0.0f;
+			if (_lock > 0.0f && !standing) {
+				// build 202: the bars are drawn turned towards where the bike goes, as a rider steers in a slide (only drawn: the physics has steerAngle)
+				const float slip = std::atan2(vL, std::max(std::fabs(vF), 0.5f)) * Clamp(std::hypot(vF, vL) - 1.0f, 0.0f, 1.0f);
+				const float most = _s.maxSteerDeg * kDeg;
+				counterAim = Clamp(steerAngle + slip * _lock, -most, most) - steerAngle;
 			}
 			_cur.vel += gf * dvF + gl * dvL;
 
@@ -668,7 +732,11 @@ namespace Moto
 			}
 
 			// turn rate follows a bicycle model: yaw rate = speed * tan(steer) / wheelbase (standing tyres don't swivel)
-			const float maxYaw = _s.maxYawRateDeg * kDeg;
+			float maxYaw = _s.maxYawRateDeg * kDeg;
+			if (_lock > 0.0f) {  // build 202: no faster than the front tyre can turn the path, or the tail would go on out by itself
+				const float most = _s.handBrakeTurnG * 0.7f * mu * _s.gravity / std::max(std::hypot(vF, vL), 1.0f);  // 0.7: the rest holds the tail where it is
+				maxYaw = std::min(maxYaw, most + (maxYaw - most) * (1.0f - _lock));
+			}
 			const float wantYaw = Clamp((standing ? vF + dvF : vF) * std::tan(steerAngle) / std::max(_s.wheelbase, 0.1f), -maxYaw, maxYaw) + driftYaw;
 			const float yawRate = VMath::Dot(_cur.angVel, gN);
 			_cur.angVel += gN * (standing ? wantYaw - yawRate : (wantYaw - yawRate) * std::min(1.0f, _s.yawResponse * a_h) * _s.assist * grip);
@@ -676,12 +744,21 @@ namespace Moto
 
 		_standing = standing;  // build 160: told only, nothing here goes by it
 
+		// Build 204: the bars turn into a slide only as fast as hands do. Up to 203 they were where the slide said at once: a hop of a single
+		// step, a crash or a landing threw them up to 32 degrees over and back, her hands and upper body with them (the recorder's odd frames).
+		if (_counterSteer != 0.0f || counterAim != 0.0f) {
+			constexpr float kHandsDeg = 150.0f;  // a second (204: 240; build 205: calmer, as her upper body follows; an ordinary slide is steered the same)
+			const float most = _s.maxSteerDeg * kDeg;
+			_counterSteer += Clamp(counterAim - _counterSteer, -kHandsDeg * kDeg * a_h, kHandsDeg * kDeg * a_h);
+			_steerAngle = Clamp(steerAngle + _counterSteer, -most, most);
+		}
+
 		// lean into turns (two wheels): target roll = atan(v^2 / (g R)) = atan(v * yawRate / g)
 		if (_numWheels == 2) {
 			float leanTarget = 0.0f;
 			if (nearCount > 0) {
 				const float vF = VMath::Dot(_cur.vel, gf);
-				const float yawRate = VMath::Dot(_cur.angVel, gN);
+				const float yawRate = VMath::Dot(_cur.angVel, gN) - _lock * _driftRate;  // build 202: the tail swinging out is no turn to lean into
 				const float fade = Clamp((std::fabs(vF) - _s.leanMinSpeed) / std::max(_s.leanMinSpeed, 0.1f), 0.0f, 1.0f);
 				const float maxLean = _s.maxLeanDeg * kDeg;
 				leanTarget = Clamp(std::atan(vF * yawRate / std::max(_s.gravity, 0.1f)), -maxLean, maxLean) * fade;

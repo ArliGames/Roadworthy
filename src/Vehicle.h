@@ -37,6 +37,7 @@ namespace Moto
 		float brake{ 0.0f };     // 0..1 (brake, then reverse when nearly stopped)
 		float steer{ 0.0f };     // -1 right .. +1 left
 		bool  handbrake{ false };  // parked: tyres resist rolling as well as sliding
+		bool  rearBrake{ false };  // build 202: the hand brake while riding: the rear wheel locked, steering swings the tail out
 		bool  loose{ false };      // the ground is dirt, grass, gravel...: the rear tyre spins more easily
 		float water{ kDry };       // m, world z of the water's surface where the bike is (build 139); kDry = there is none
 		static constexpr float kDry = -1e9f;
@@ -190,6 +191,12 @@ namespace Moto
 		// brake and throttle together at a standstill: until the brake is let go the bike is held, and the throttle revs
 		// the engine and spins the tyre
 		bool HeldWithThrottle() const { return _held; }
+		// build 190: how far braking with the throttle open has gone over into that: 0 riding .. 1 held at the standstill
+		float Burnout() const { return _burnout; }
+		// Build 202, the hand brake: how far the rear wheel is locked, 0 rolling .. 1 standing still while the bike slides on. With the
+		// throttle open it isn't: the engine keeps the tyre spinning (WheelSpin) and the slide going, but not once the bike stands.
+		float RearLocked() const { return _locked; }
+		bool  HandBrakeOn() const { return _lock > 0.5f; }
 		// suspension compression of wheel i in metres (< 0: no ground contact, hanging at full droop)
 		float WheelCompression(int a_i) const { return _wheelComp[a_i]; }
 		int   NumWheels() const { return _numWheels; }
@@ -231,6 +238,7 @@ namespace Moto
 		float     _steer{ 0.0f };  // smoothed, -1..1
 		float     _steerAngle{ 0.0f };
 		float     _prevSteerAngle{ 0.0f };  // the step before's, kept with _prev (build 103)
+		float     _counterSteer{ 0.0f };    // build 204: rad, how far the bars are drawn turned into a slide (hand brake), on top of the steering
 		float     _wheelComp[kWheels]{ -1.0f, -1.0f, -1.0f, -1.0f };
 		int       _contacts{ 0 };  // wheels with spring force
 		int       _near{ 0 };
@@ -240,10 +248,15 @@ namespace Moto
 		float     _sideSlide{ 0.0f };
 		float     _spin{ 0.0f };
 		bool      _held{ false };
+		float     _burnout{ 0.0f };   // build 190
+		float     _rollFrom{ 0.0f };  // m/s when the brake came on with the throttle open, at least the burnout's spin; 0 = not so
 		float     _swing{ 0.0f };  // rad/s, how fast the back swings round while held
 		float     _drift{ 0.0f };      // build 121: rad, how far the tail is out (the nose further into the turn than the path; + = nose left)
 		float     _driftRate{ 0.0f };  // rad/s
 		bool      _wasHeld{ false };   // held on the brake last step (letting go of L2 mid-burnout)
+		float     _lock{ 0.0f };       // build 202: how far the hand brake is on, 0 .. 1 within a tenth of a second
+		float     _locked{ 0.0f };     // ... and how far the rear wheel stands still for it
+		bool      _wasLock{ false };   // it was held last step
 		float     _lean{ 0.0f };  // rad, smoothed lean target (+ = left)      // wheels that see the ground within reach + probeExtra
 		VehicleStats _stats;
 		float     _noContactTime{ 0.0f };

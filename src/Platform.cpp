@@ -72,32 +72,56 @@ namespace Platform
 		::WritePrivateProfileStringA(a_section, a_key, a_value.c_str(), a_file.c_str());
 	}
 
-	Pad ReadPad()
+	namespace
 	{
-		Pad pad;
-		for (DWORD i = 0; i < XUSER_MAX_COUNT; ++i) {
-			XINPUT_STATE st{};
-			if (::XInputGetState(i, &st) != ERROR_SUCCESS) {
-				continue;
-			}
-			pad.connected = true;
-			float x = static_cast<float>(st.Gamepad.sThumbLX) / 32767.0f;
-			constexpr float dz = static_cast<float>(XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) / 32767.0f;
-			if (std::fabs(x) < dz) {
-				x = 0.0f;
-			} else {
-				x = (x > 0.0f ? x - dz : x + dz) / (1.0f - dz);
-			}
-			pad.leftX = std::fmax(-1.0f, std::fmin(1.0f, x));
-			auto trig = [](BYTE v) {
-				return v < XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? 0.0f : static_cast<float>(v - XINPUT_GAMEPAD_TRIGGER_THRESHOLD) / (255.0f - XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
-			};
-			pad.leftTrigger = trig(st.Gamepad.bLeftTrigger);
-			pad.rightTrigger = trig(st.Gamepad.bRightTrigger);
-			pad.a = (st.Gamepad.wButtons & XINPUT_GAMEPAD_A) != 0;
-			pad.b = (st.Gamepad.wButtons & XINPUT_GAMEPAD_B) != 0;
-			break;
+		using GetState = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+
+		// The game takes XInputGetState from XINPUT1_3.dll by its number, 2 (what Steam puts in its place, or a file of that name in the game's
+		// folder, is then what we get too)
+		GetState FromTheGamesFile()
+		{
+			static const GetState get = [] {
+				const HMODULE file = ::GetModuleHandleW(L"XINPUT1_3.dll");
+				const auto    f = file ? reinterpret_cast<GetState>(::GetProcAddress(file, MAKEINTRESOURCEA(2))) : nullptr;
+				return f ? f : static_cast<GetState>(&::XInputGetState);
+			}();
+			return get;
 		}
+	}
+
+	Pad ReadPad(int a_slot)
+	{
+		Pad          pad;
+		XINPUT_STATE st{};
+		if (a_slot < 0 || a_slot >= XUSER_MAX_COUNT || FromTheGamesFile()(static_cast<DWORD>(a_slot), &st) != ERROR_SUCCESS) {
+			return pad;
+		}
+		pad.connected = true;
+		float x = static_cast<float>(st.Gamepad.sThumbLX) / 32767.0f;
+		constexpr float dz = static_cast<float>(XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) / 32767.0f;
+		if (std::fabs(x) < dz) {
+			x = 0.0f;
+		} else {
+			x = (x > 0.0f ? x - dz : x + dz) / (1.0f - dz);
+		}
+		pad.leftX = std::fmax(-1.0f, std::fmin(1.0f, x));
+		auto trig = [](BYTE v) {
+			return v < XINPUT_GAMEPAD_TRIGGER_THRESHOLD ? 0.0f : static_cast<float>(v - XINPUT_GAMEPAD_TRIGGER_THRESHOLD) / (255.0f - XINPUT_GAMEPAD_TRIGGER_THRESHOLD);
+		};
+		pad.leftTrigger = trig(st.Gamepad.bLeftTrigger);
+		pad.rightTrigger = trig(st.Gamepad.bRightTrigger);
+		pad.rawLeft = st.Gamepad.bLeftTrigger;
+		pad.rawRight = st.Gamepad.bRightTrigger;
+		pad.buttons = st.Gamepad.wButtons;
 		return pad;
+	}
+
+	int CountPads()
+	{
+		int n = 0;
+		for (int i = 0; i < XUSER_MAX_COUNT; ++i) {
+			n += ReadPad(i).connected ? 1 : 0;
+		}
+		return n;
 	}
 }

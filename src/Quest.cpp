@@ -512,7 +512,7 @@ namespace Quest
 					REX::INFO("quest: a fusion core is in, \"Out on Bail\" completed: {}, for {:.0f} experience before her intelligence; its start was shown: {}", (bail->data.flags & 2) != 0, experience,
 						(bail->data.flags & 0x20) != 0);
 				}
-				Holotape::GiveIfMissing();
+				Holotape::GiveOnce();
 				break;
 			case Step::kStop:
 				for (const auto quest : { small, bail }) {

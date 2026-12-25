@@ -196,7 +196,8 @@ namespace Recorder
 		// Build 112: nor the frame after a long one. A sample holds the frame drawn before it, so after a long gap it holds the last
 		// frame drawn in the gap, and the next sample is compared with that: while the game is paused for the Pip-Boy her pose isn't
 		// written, and after a change of apparel the game had put its own standing Pip-Boy pose on her (build 111 Test 1, unseen)
-		const bool calm = s.sinceMount > 1.0f && !s.inserting && !g_prev.inserting && s.wallDt < 0.1f && g_prev.wallDt < 0.1f && s.dt < 0.1f &&
+		// Build 184: nor while she gets on or off, a movement since build 179 (it lasts longer than the second kept clear above)
+		const bool calm = s.sinceMount > 1.0f && !s.inserting && !g_prev.inserting && !s.moving && !g_prev.moving && s.wallDt < 0.1f && g_prev.wallDt < 0.1f && s.dt < 0.1f &&
 						  !s.gotOff;
 		if (g_cfg.autoSave && g_havePrev && calm && s.jump > g_cfg.jumpUnits && !g_pending.on && g_autoSaves < g_cfg.maxAuto &&
 			s.t - g_lastAuto >= g_cfg.gapSec) {

@@ -1,4 +1,5 @@
 #include "Holotape.h"
+#include "Rumble.h"
 
 #include "Quest.h"
 
@@ -26,12 +27,17 @@ namespace Holotape
 			kMapValue = 0x824,       // GLOB, build 138: 1 = on the map
 			kMeterValue = 0x82B,     // GLOB, build 155: 1 = the core meter is shown
 			kIconValue = 0x82C,      // GLOB, build 155: 1 = the damage icon is shown
-			kHudMenu = 0x82D,        // TERM, build 155: the two of them
+			kHudMenu = 0x82D,        // TERM, build 155: the two of them, and the map marker since build 210
 			kRiderValue = 0x832,     // GLOB, build 173: 1 = a companion gets on behind her
 			kMountValue = 0x833,     // GLOB, build 179: 1 = getting on is seen as a movement
-			kOffValue = 0x834        // GLOB, build 180: 1 = a press of Activate gets her off, 0 = holding it
+			kOffValue = 0x834,       // GLOB, build 180: 1 = a press of Activate gets her off, 0 = holding it
+			kFlameValue = 0x83C,     // GLOB, build 189: 1 = the flame out of the tail is there
+			kRumbleValue = 0x83F,    // GLOB, build 198: how the controller shakes with the bike: 1 = normal, 2 = low (build 199), 0 = off
+			kEngineValue = 0x840,    // GLOB, build 210: 1 = the engine is louder
+			kOnOffMenu = 0x842,      // TERM, build 211: "Getting On and Off": the mounting animations and how she gets off
+			kHadValue = 0x83E        // GLOB, build 194: 1 = she has been given the tape: its recipe (83D) is offered at the chemistry station
 		};
-		// the menu's lines; of 1 and 2, of 7 and 8, of 9 to 11, of 12 and 13, of 15 and 16, of 17 and 18 and of 19 and 20 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
+		// the menu's lines; of 1 and 2, of 7 and 8, of 9 to 11, of 15 and 16, of 21 and 22, of 25 to 27 and of 28 and 29 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
 		enum Line : std::uint16_t
 		{
 			kDamageIsOn = 1,
@@ -43,15 +49,20 @@ namespace Holotape
 			kCoreIsNormal = 9,  // build 138, in the order they are gone through
 			kCoreIsLow = 10,
 			kCoreIsNone = 11,
-			kMapIsOn = 12,
-			kMapIsOff = 13,
+			// 12 and 13 were the map marker's, builds 138 to 209: it's in the HUD's menu now
 			// 14 opens the HUD's menu (build 155)
 			kRiderIsOn = 15,  // build 173
 			kRiderIsOff = 16,
-			kMountIsOn = 17,  // build 179
-			kMountIsOff = 18,
-			kOffIsHold = 19,  // build 180
-			kOffIsPress = 20
+			// 17 to 20 were the mounting animations' and getting off's, builds 179 to 210: they have a menu of their own now
+			kFlameIsOn = 21,  // build 189
+			kFlameIsOff = 22,
+			kRumbleIsNormal = 25,  // build 198; in the order they are gone through: 25, 27, 26
+			kRumbleIsOff = 26,
+			kRumbleIsLow = 27,      // build 199
+			kEngineIsNormal = 28,  // build 210
+			kEngineIsLoud = 29,
+			// 30 opens the menu "Getting On and Off" (build 211); 31 and 32 were "Enemies Hear the Engine", builds 211 to 216
+			// 23 and 24, build 194: on Survival in place of 1 and 2 and of 9 to 11; they only bring a text
 		};
 		constexpr std::uint16_t kBringIt = 1;
 		enum HudLine : std::uint16_t  // build 155: of each two only the one is shown that says how it is now
@@ -59,10 +70,20 @@ namespace Holotape
 			kMeterIsOn = 1,
 			kMeterIsOff = 2,
 			kIconIsOn = 3,
-			kIconIsOff = 4
+			kIconIsOff = 4,
+			// 5 was a text, builds 155 to 167
+			kMapIsOn = 6,  // build 210 (Arli), before in the main menu
+			kMapIsOff = 7
+		};
+		enum OnOffLine : std::uint16_t  // build 211: the same way
+		{
+			kMountIsOn = 1,
+			kMountIsOff = 2,
+			kOffIsHold = 3,
+			kOffIsPress = 4
 		};
 		constexpr float         kIndoors = 25.0f;
-		std::atomic<const void*> theTape{ nullptr };  // build 170: the tape's record, to compare with; records stay where they are for the whole run of the game
+		constexpr float         kDamageLocked = 2.0f, kCoreLocked = 3.0f;  // build 194: what the two values are on Survival
 		// in the co-save; only ever add at the end
 		enum Bit : std::uint32_t
 		{
@@ -77,9 +98,14 @@ namespace Holotape
 			kIconOff = 1 << 8,
 			kRiderOff = 1 << 9, // build 173
 			kMountOff = 1 << 10, // build 179
-			kOffPress = 1 << 11  // build 180
+			kOffPress = 1 << 11, // build 180
+			kFlameOff = 1 << 12, // build 189
+			kRumbleOff = 1 << 13, // build 198; neither of the two = normal
+			kRumbleLow = 1 << 14, // build 199
+			kEngineLoud = 1 << 15, // build 210
+			// 1 << 16 was "Enemies Hear the Engine: OFF", builds 211 to 216: not looked at any more, and not to be used again
 		};
-		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff | kMountOff | kOffPress;
+		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff | kMountOff | kOffPress | kFlameOff | kRumbleOff | kRumbleLow | kEngineLoud;
 
 		std::atomic<std::uint32_t> state{ 0 };  // the menu runs on the interface's thread, the bike on the main one
 		std::atomic<bool>          recovery{ false };
@@ -93,18 +119,26 @@ namespace Holotape
 			return dh ? dh->LookupForm<T>(a_form, kFile) : nullptr;
 		}
 
+		// Build 194 (Arli: "disable the 'cheaty' options if you are playing in Survival"): the game's own question; 6 is Survival, 5 the hidden one before it
+		bool Survival()
+		{
+			const auto pc = RE::PlayerCharacter::GetSingleton();
+			return pc && pc->GetDifficultyLevel() == RE::DifficultyLevel::kTrueSurvival;
+		}
+
 		// the menu shows the line that fits this
 		void ShowState()
 		{
 			const auto now = state.load();
+			const bool survival = Survival();
 			if (const auto value = Find<RE::TESGlobal>(kDamageValue)) {
-				value->value = now & kDamageOff ? 0.0f : 1.0f;
+				value->value = survival ? kDamageLocked : now & kDamageOff ? 0.0f : 1.0f;
 			}
 			if (const auto value = Find<RE::TESGlobal>(kLookValue)) {
 				value->value = now & kWeathered ? 1.0f : 0.0f;
 			}
 			if (const auto value = Find<RE::TESGlobal>(kCoreValue)) {
-				value->value = now & kCoreNone ? 2.0f : now & kCoreLow ? 1.0f : 0.0f;
+				value->value = survival ? kCoreLocked : now & kCoreNone ? 2.0f : now & kCoreLow ? 1.0f : 0.0f;
 			}
 			if (const auto value = Find<RE::TESGlobal>(kMapValue)) {
 				value->value = now & kMapOff ? 0.0f : 1.0f;
@@ -123,6 +157,18 @@ namespace Holotape
 			}
 			if (const auto value = Find<RE::TESGlobal>(kOffValue)) {
 				value->value = now & kOffPress ? 1.0f : 0.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kFlameValue)) {
+				value->value = now & kFlameOff ? 0.0f : 1.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kRumbleValue)) {
+				value->value = now & kRumbleOff ? 0.0f : now & kRumbleLow ? 2.0f : 1.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kEngineValue)) {
+				value->value = now & kEngineLoud ? 1.0f : 0.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kHadValue)) {
+				value->value = now & kGiven ? 1.0f : 0.0f;
 			}
 		}
 
@@ -166,29 +212,32 @@ namespace Holotape
 					case kCoreIsNone:
 						state &= ~(kCoreLow | kCoreNone);
 						break;
-					case kMapIsOn:
-						state |= kMapOff;
-						break;
-					case kMapIsOff:
-						state &= ~kMapOff;
-						break;
 					case kRiderIsOn:
 						state |= kRiderOff;
 						break;
 					case kRiderIsOff:
 						state &= ~kRiderOff;
 						break;
-					case kMountIsOn:
-						state |= kMountOff;
+					case kFlameIsOn:
+						state |= kFlameOff;
 						break;
-					case kMountIsOff:
-						state &= ~kMountOff;
+					case kFlameIsOff:
+						state &= ~kFlameOff;
 						break;
-					case kOffIsHold:
-						state |= kOffPress;
+					case kRumbleIsNormal:
+						state |= kRumbleLow;
 						break;
-					case kOffIsPress:
-						state &= ~kOffPress;
+					case kRumbleIsLow:
+						state = (state.load() & ~kRumbleLow) | kRumbleOff;
+						break;
+					case kRumbleIsOff:
+						state &= ~(kRumbleOff | kRumbleLow);
+						break;
+					case kEngineIsNormal:
+						state |= kEngineLoud;
+						break;
+					case kEngineIsLoud:
+						state &= ~kEngineLoud;
 						break;
 					default:
 						return RE::BSEventNotifyControl::kContinue;
@@ -197,7 +246,7 @@ namespace Holotape
 					REX::INFO("holotape: line {} picked; {}", a_event.line, Described());
 				}
 				const auto hud = Find<RE::BGSTerminal>(kHudMenu);
-				if (hud && a_event.menu == hud->GetFormID() && a_event.line >= kMeterIsOn && a_event.line <= kIconIsOff) {
+				if (hud && a_event.menu == hud->GetFormID() && a_event.line >= kMeterIsOn && a_event.line <= kMapIsOff) {
 					switch (a_event.line) {
 					case kMeterIsOn:
 						state |= kMeterOff;
@@ -211,9 +260,34 @@ namespace Holotape
 					case kIconIsOff:
 						state &= ~kIconOff;
 						break;
+					case kMapIsOn:
+						state |= kMapOff;
+						break;
+					case kMapIsOff:
+						state &= ~kMapOff;
+						break;
 					}
 					ShowState();
 					REX::INFO("holotape: line {} of the HUD's menu picked; {}", a_event.line, Described());
+				}
+				const auto onOff = Find<RE::BGSTerminal>(kOnOffMenu);
+				if (onOff && a_event.menu == onOff->GetFormID() && a_event.line >= kMountIsOn && a_event.line <= kOffIsPress) {
+					switch (a_event.line) {
+					case kMountIsOn:
+						state |= kMountOff;
+						break;
+					case kMountIsOff:
+						state &= ~kMountOff;
+						break;
+					case kOffIsHold:
+						state |= kOffPress;
+						break;
+					case kOffIsPress:
+						state &= ~kOffPress;
+						break;
+					}
+					ShowState();
+					REX::INFO("holotape: line {} of the menu for getting on and off picked; {}", a_event.line, Described());
 				}
 				const auto bring = Find<RE::BGSTerminal>(kRecoveryMenu);
 				if (bring && a_event.menu == bring->GetFormID()) {
@@ -227,7 +301,8 @@ namespace Holotape
 		};
 	}
 
-	bool Damage() { return !(state.load() & kDamageOff); }
+	// build 194: on Survival as they come, whatever is set; that stays in the save and holds again on another difficulty
+	bool Damage() { return !(state.load() & kDamageOff) || Survival(); }
 	bool Weathered() { return (state.load() & kWeathered) != 0; }
 	bool OnMap() { return !(state.load() & kMapOff); }
 	bool CoreMeter() { return !(state.load() & kMeterOff); }
@@ -235,17 +310,24 @@ namespace Holotape
 	bool CompanionRides() { return !(state.load() & kRiderOff); }
 	bool MountAnimations() { return !(state.load() & kMountOff); }
 	bool GetsOffOnPress() { return (state.load() & kOffPress) != 0; }
+	bool ExhaustFlame() { return !(state.load() & kFlameOff); }
+	bool LoudEngine() { return (state.load() & kEngineLoud) != 0; }
+	float ControllerRumble()
+	{
+		const auto now = state.load();
+		return now & kRumbleOff ? 0.0f : now & kRumbleLow ? Rumble::kLow : Rumble::kNormal;
+	}
 
 	float CoreUse()
 	{
 		const auto now = state.load();
-		return now & kCoreNone ? 0.0f : now & kCoreLow ? 0.5f : 1.0f;
+		return Survival() ? 1.0f : now & kCoreNone ? 0.0f : now & kCoreLow ? 0.5f : 1.0f;
 	}
 
 	std::string Described()
 	{
 		const float use = CoreUse();
-		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}, mounting animations {}, getting off by {}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off", MountAnimations() ? "on" : "off", GetsOffOnPress() ? "a press" : "holding");
+		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}, mounting animations {}, getting off by {}, exhaust flame {}, controller rumble {}, engine sound {}{}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off", MountAnimations() ? "on" : "off", GetsOffOnPress() ? "a press" : "holding", ExhaustFlame() ? "on" : "off", !ControllerRumble() ? "off" : ControllerRumble() < Rumble::kNormal ? "low" : "normal", LoudEngine() ? "loud" : "normal", Survival() ? "; on Survival: damage and core use as they come" : "");
 	}
 
 	int HoursLeft(float a_days)
@@ -265,6 +347,11 @@ namespace Holotape
 		if (const auto value = Find<RE::TESGlobal>(kRecoveryValue); value && value->value != shown) {
 			value->value = shown;
 		}
+		// build 194: the difficulty can be changed at any time, and another save can have another one
+		if (const auto value = Find<RE::TESGlobal>(kDamageValue); value && (value->value == kDamageLocked) != Survival()) {
+			ShowState();
+			REX::INFO("holotape: {}; {}", Survival() ? "on Survival" : "not on Survival any more", Described());
+		}
 	}
 
 	void Recovered(float a_days) { recoveredAt = a_days; }
@@ -278,11 +365,10 @@ namespace Holotape
 		}
 		done = true;
 		const auto menu = Find<RE::BGSTerminal>(kMenu);
-		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue) || !Find<RE::TESGlobal>(kMountValue) || !Find<RE::TESGlobal>(kOffValue)) {
+		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::BGSTerminal>(kOnOffMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kHadValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue) || !Find<RE::TESGlobal>(kMountValue) || !Find<RE::TESGlobal>(kOffValue)) {
 			REX::WARN("holotape: not in {} (an older one?); its settings stay as they come", kFile);
 			return;
 		}
-		theTape = Find<RE::BGSNote>(kTape);  // build 170
 		using Source = RE::BSTEventSource<LineRun>;
 		static REL::Relocation<Source* (*)()> source{ REL::ID(2201884) };
 		source()->RegisterSink(&sink);
@@ -290,25 +376,21 @@ namespace Holotape
 		REX::INFO("holotape: listening for its menu, terminal {:08X}", menu->GetFormID());
 	}
 
-	// Build 169: whenever she hasn't got it. Up to build 168 it was given once ever, so a lost one never came back (Arli's survival playthrough,
-	// where the console can't bring it back either).
-	void GiveIfMissing()
+	// Once, as up to build 168. Builds 169 to 193 gave it again whenever she got on without it and kept her from putting it away, as a lost one couldn't be had again
+	// (Arli's Survival playthrough, no console there); since build 194 it's an ordinary holotape, and a new one can be made at a chemistry station.
+	void GiveOnce()
 	{
 		const auto pc = RE::PlayerCharacter::GetSingleton();
 		const auto tape = Find<RE::BGSNote>(kTape);
-		if (!pc || !tape || pc->GetInventoryObjectCount(tape) > 0) {
+		if (!pc || !tape || (state.fetch_or(kGiven) & kGiven)) {
 			return;
 		}
-		const bool again = (state.fetch_or(kGiven) & kGiven) != 0;
+		ShowState();  // its recipe is offered from now on
+		if (pc->GetInventoryObjectCount(tape) > 0) {
+			return;
+		}
 		pc->AddObjectToContainer(tape, nullptr, 1, nullptr, RE::ITEM_REMOVE_REASON::kNone);  // with the game's own "added" message
-		REX::INFO("holotape: given to her ({:08X}){}", tape->GetFormID(), again ? " again: she had it before and hasn't got it any more" : "");
-	}
-
-	// Build 170: a second one (the old one found again after she was given another) is not kept: she can get rid of it.
-	bool Keeps(const void* a_thing, std::uint32_t a_count)
-	{
-		const void* tape = theTape.load(std::memory_order_relaxed);
-		return tape && a_thing == tape && a_count <= 1;
+		REX::INFO("holotape: given to her ({:08X})", tape->GetFormID());
 	}
 
 	bool TakeRecovery() { return recovery.exchange(false); }

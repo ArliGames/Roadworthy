@@ -1,10 +1,14 @@
 #include "ModifyMenu.h"
 
+#include "Bags.h"
 #include "BikeLook.h"
 #include "BikeWear.h"
+#include "Drawing.h"
+#include "FlameColors.h"
 #include "Headlight.h"
 #include "Junk.h"
 #include "Platform.h"
+#include "Saddlebags.h"
 
 #include <set>
 
@@ -12,13 +16,12 @@ namespace ModifyMenu
 {
 	namespace
 	{
-		using Scaleform::GFx::Movie;
-		using Scaleform::GFx::Value;
+		using namespace Drawing;
 
 		constexpr const char* kMenuName = "RoadworthyModifyMenu";  // also the file's name: Interface\RoadworthyModifyMenu.swf
 
-		// the first list: the parts in BikeLook's order, then the headlight (build 76) and the fusion core
-		constexpr std::array kPartNames{ "Body Panels", "Trim", "Engine", "Frame", "Fork and Handlebars", "Wheels", "Headlight", "Fusion Core" };
+		// the first list: the parts in BikeLook's order, then the headlight (build 76), the saddlebags (build 185) and the fusion core
+		constexpr std::array kPartNames{ "Body Panels", "Trim", "Engine", "Frame", "Fork and Handlebars", "Wheels", "Headlight", "Flame Color", "Saddlebags", "Fusion Core" };
 		static_assert(kPartNames.size() == kCoreLine + 1);
 
 		// The prompt and the plugin's frame update run on the main thread. The menu itself doesn't: the game runs its menu
@@ -33,6 +36,7 @@ namespace ModifyMenu
 		// Build 49: she kneels down at the bike first and gets up again afterwards. The screen is open from the moment X is pressed until
 		// she's back on her feet, so nothing can be saved halfway; the list is only there while she's down.
 		std::atomic<bool>   g_list{ false };       // the list is to be seen
+		std::atomic<int>    g_flame{ -1 };         // build 193: the flame's colour the player is on in their list, -1 while that isn't open
 		std::atomic<int>    g_line{ -1 };          // the chosen line of the list of parts, -1 while the finishes of one are listed
 		std::atomic<bool>   g_leaving{ false };    // the player has closed the list: Driver.cpp closes the screen once she's up
 		std::atomic<bool>   g_closing{ false };    // the screen has been told to close (that takes the game a frame or two)
@@ -45,8 +49,8 @@ namespace ModifyMenu
 		{
 			enum State : std::uint8_t { kNone, kAsked, kDone, kRefused };
 			State         state{ kNone };
-			std::uint8_t  part{ 0 };   // a line of the list of parts: a BikeLook::Part, kHeadlightLine or kCoreLine
-			BikeLook::Fit fit;         // what goes on that part; for the headlight, finish is the type
+			std::uint8_t  part{ 0 };   // a line of the list of parts: a BikeLook::Part, kHeadlightLine, kFlameLine, kBagsLine or kCoreLine
+			BikeLook::Fit fit;         // what goes on that part; for the headlight, finish is the type, for the saddlebags the kind
 			std::int16_t  charge{ 0 };  // which core goes in, by the charge it shows; 0 = none, it only comes out
 			bool          repair{ false };  // that part is only repaired
 		};
@@ -57,6 +61,8 @@ namespace ModifyMenu
 		std::array<std::string, BikeLook::kComponents>            g_names;      // theirs in the game's language; written once, before the first screen
 		std::atomic<bool>                                         g_science{ false };  // build 76: she has Science! (rank 1 or more)
 		std::string                                               g_scienceName;       // its name in the game's language; written once, as g_names
+		std::atomic<int>                                          g_weight{ 0 };         // build 185: what is in the saddlebags, as shown
+		std::atomic<std::uint64_t>                                g_things{ 0 };         // and how many things
 
 		// ------------------------------------------------------------------ sounds
 		// Build 56: the ones of the game's workbenches, played in the same places and by the same means.
@@ -173,6 +179,18 @@ namespace ModifyMenu
 			}
 		}
 
+		// build 185: what is in the saddlebags
+		void CountBags()
+		{
+			const auto held = Saddlebags::Look();
+			const int  weight = Saddlebags::Shown(held.weight);
+			bool       changed = g_weight.exchange(weight) != weight;
+			changed = g_things.exchange(held.things) != held.things || changed;
+			if (changed) {
+				++g_counted;
+			}
+		}
+
 		// Counts her junk and, if a_storages, what her settlement has where the bike stands (build 69). The settlement's is counted when the
 		// list opens and when something is paid, hers also in between. Returns the storages it has looked up.
 		std::vector<Junk::Ref> CountJunk(bool a_storages)
@@ -220,6 +238,27 @@ namespace ModifyMenu
 			return storages;
 		}
 
+		// Build 201: which issues of Hot Rodder she has read, by the stages reading them sets; the game's own question, the same its conditions ask
+		// (GetStageDone). It only looks. Main thread, as the screen opens.
+		void ReadIssues()
+		{
+			using done_t = bool (*)(const RE::TESQuest*, std::uint16_t);
+			static REL::Relocation<done_t> done{ REL::ID(2207744) };
+			const auto                     quest = RE::TESForm::GetFormByID<RE::TESQuest>(BikeLook::kPerksQuest);
+			std::uint32_t                  known = 0;
+			std::string                    names;
+			for (std::size_t i = 0; i < std::size(BikeLook::kIssues); ++i) {
+				if (quest && done(quest, BikeLook::kIssues[i].stage)) {
+					known |= 1u << i;
+					names += std::format("{}{}", names.empty() ? "" : ", ", BikeLook::kIssues[i].name);
+				}
+			}
+			static bool told = false;
+			if (BikeLook::issuesRead.exchange(known) != known || !std::exchange(told, true)) {
+				REX::INFO("modify screen: Hot Rodder issues read: {}{}", names.empty() ? "none" : names, quest ? "" : " (their quest isn't there)");
+			}
+		}
+
 		bool Affordable(std::span<const BikeLook::Need> a_price)
 		{
 			return std::ranges::all_of(a_price, [](const auto& n) { return g_have[n.what] >= n.count; });
@@ -258,14 +297,30 @@ namespace ModifyMenu
 				g_order = order;
 				return;
 			}
+			const bool bags = order.part == kBagsLine;
+			if (bags && Bags::PriceOf(order.fit.finish).empty()) {
+				// another kind that is hers, or none: asked once more here, where nothing can get into them meanwhile
+				const auto held = Saddlebags::Look();
+				const bool can = Bags::CanFit(order.fit.finish, held.things);
+				if (can) {
+					Bags::Fit(order.fit.finish);
+				}
+				REX::INFO("modify screen: saddlebags {} ({} things in them)", can ? std::format("fitted: {}", Bags::kPairs[order.fit.finish].name) : "not taken off", held.things);
+				CountBags();
+				order.state = can ? Order::kDone : Order::kRefused;
+				g_order = order;
+				return;
+			}
 			const auto storages = CountJunk(true);
-			const bool lamp = order.part == kHeadlightLine;
+			const bool lamp = order.part == kHeadlightLine, flame = order.part == kFlameLine;
 			const auto done = order.repair ? "repaired" : "built";
 			const auto repair = order.repair ? BikeWear::PriceOf(order.part) : std::vector<BikeLook::Need>{};
 			const auto price = order.repair ? std::span<const BikeLook::Need>{ repair } :
 			                   lamp         ? Headlight::PriceOf(order.fit.finish) :
+			                   flame        ? Flame::PriceOf(order.fit.finish) :
+			                   bags         ? Bags::PriceOf(order.fit.finish) :
 			                                  BikeLook::PriceOf(order.part, order.fit.finish);
-			if (!Affordable(price) || (lamp && !Buildable(order.fit.finish)) || (!order.repair && !lamp && !Obtainable(order.part, order.fit.finish))) {
+			if (!Affordable(price) || (lamp && !Buildable(order.fit.finish)) || (!order.repair && !lamp && !flame && !bags && !Obtainable(order.part, order.fit.finish))) {
 				REX::INFO("modify screen: {} not {}, the components are gone{}", kPartNames[order.part], done, !Affordable(price) ? "" : lamp ? " (or Science!)" : " (or the pre-war part)");
 				order.state = Order::kRefused;
 				g_order = order;
@@ -294,6 +349,12 @@ namespace ModifyMenu
 				taken = std::format(" {}:{}", Headlight::kKinds[order.fit.finish].name, taken);
 				Headlight::built |= 1u << order.fit.finish;
 				Headlight::fitted = order.fit.finish;
+			} else if (flame) {
+				taken = std::format(" {}:{}", Flame::kKinds[order.fit.finish].name, taken);
+				Flame::Fit(order.fit.finish);
+			} else if (bags) {
+				taken = std::format(" {}:{}", Bags::kPairs[order.fit.finish].name, taken);
+				Bags::Fit(order.fit.finish);
 			} else {
 				auto look = BikeLook::fitted.load();
 				BikeWear::Changed(order.part, look[order.part], order.fit);
@@ -304,7 +365,7 @@ namespace ModifyMenu
 				BikeLook::fitted = look;
 				BikeLook::shown = look;
 			}
-			REX::INFO("modify screen: {} {}{}:{}", kPartNames[order.part], done, order.repair || lamp ? "" : std::format(" ({})", Describe(order.part, order.fit)), taken);
+			REX::INFO("modify screen: {} {}{}:{}", kPartNames[order.part], done, order.repair || lamp || flame || bags ? "" : std::format(" ({})", Describe(order.part, order.fit)), taken);
 			g_work.Start(price);
 			if (!exact) {
 				REX::WARN("modify screen: what was taken isn't what it costs");
@@ -338,6 +399,7 @@ namespace ModifyMenu
 			virtual void OnLookAt(const RE::ObjectRefHandle& a_ref)
 			{
 				atBike = g_bike && !g_open && !g_failed && !g_noList && a_ref == g_bike;
+				atBags = atBike && Bags::fitted != Bags::kNone && Saddlebags::LookedAt(g_bike.get().get());  // build 184; 185: only with bags on it
 			}
 
 			// 02: what button a_index (0 = Activate, 1 = the second one, up to 3) would do; left alone = nothing
@@ -346,7 +408,7 @@ namespace ModifyMenu
 				if (!atBike || a_index > 1) {
 					return;
 				}
-				a_out.text.Set(a_index == 0 ? "Ride" : "Modify", 0);
+				a_out.text.Set(a_index == 0 ? "Ride" : atBags ? "Saddlebags" : "Modify", 0);
 				a_out.user = this;
 				_InterlockedIncrement(&refs);
 			}
@@ -361,10 +423,14 @@ namespace ModifyMenu
 				}
 				if (a_index == 0) {
 					bike->ActivateRef(player, nullptr, 1, false, false, false);  // what Activate does without a second button
+				} else if (a_index == 1 && atBags) {
+					Saddlebags::Open(bike.get());
 				} else if (a_index == 1) {
 					REX::INFO("modify screen: button pressed at the bike");
 					CountJunk(true);
 					CountCores();
+					CountBags();
+					ReadIssues();
 					g_list = false;
 					g_leaving = false;
 					g_leftAt = 0.0;
@@ -375,6 +441,7 @@ namespace ModifyMenu
 
 			volatile long refs{ 2 };  // 08  the list's reference, and one that is never let go: the game must not free this
 			bool          atBike{ false };
+			bool          atBags{ false };  // build 184: at one of its saddlebags
 		};
 		static_assert(offsetof(PromptHelper, refs) == 0x08);
 
@@ -399,9 +466,6 @@ namespace ModifyMenu
 
 		// ------------------------------------------------------------------ drawing
 
-		constexpr std::uint32_t kWhite = 0xFFFFFF, kBlack = 0x000000;  // the game turns white into the HUD's colour
-		constexpr double        kAscent = 0.95, kCapHeight = 0.711, kGutter = 2.0;  // of the game's font, and Flash's text margin
-
 		// The stage is 1280 x 720. Sizes and distances are measured from Arli's screenshot of the power armor station. Build 49: the
 		// window stands at the left edge, as wide as its list, so the bike can be seen beside it; what a finish costs is under the
 		// list, and the space above the window is kept free for a table of numbers later on.
@@ -424,63 +488,6 @@ namespace ModifyMenu
 		constexpr double kBenefitStep = 24.0;  // build 75: the line about a pre-war part stands where "REQUIRES:" did, and that moves down this much
 		constexpr double kDim = 0.5;         // what there isn't enough of, and what can't be built for that reason
 		constexpr int    kRows = 6;  // what is seen of a list; the double arrows say it goes on
-
-		bool Add(Value& a_parent, const Value& a_child)
-		{
-			const std::array<Value, 1> child{ a_child };
-			return a_parent.Invoke("addChild", child);
-		}
-
-		bool Child(Value& a_parent, const char* a_name, Value& a_out)
-		{
-			const std::array<Value, 1> name{ Value(a_name) };
-			return a_parent.Invoke("getChildByName", &a_out, name) && a_out.IsObject();
-		}
-
-		double Number(const Value& a_of, const char* a_name)
-		{
-			Value v;
-			if (!a_of.GetMember(a_name, &v)) {
-				return 0.0;
-			}
-			return v.IsNumber() ? v.GetNumber() : v.IsInt() ? v.GetInt() : v.IsUInt() ? v.GetUInt() : 0.0;
-		}
-
-		// Draws a shape anew from closed outlines. They must not overlap: Flash leaves out what two outlines of one fill both cover.
-		// (Build 47 made its corners from crossing rectangles, so the little square where they crossed was missing.)
-		using Point = std::array<double, 2>;
-		using Outline = std::vector<Point>;
-
-		bool Fill(Value& a_shape, std::uint32_t a_colour, const std::vector<Outline>& a_outlines)
-		{
-			Value graphics;
-			if (!a_shape.IsObject() || !a_shape.GetMember("graphics", &graphics) || !graphics.IsObject()) {
-				return false;
-			}
-			graphics.Invoke("clear");
-			const std::array<Value, 2> fill{ Value(a_colour), Value(1.0) };
-			bool                       ok = graphics.Invoke("beginFill", fill);
-			for (const auto& o : a_outlines) {
-				for (std::size_t i = 0; i <= o.size(); ++i) {
-					const auto&                at = o[i % o.size()];
-					const std::array<Value, 2> to{ Value(at[0]), Value(at[1]) };
-					ok = graphics.Invoke(i == 0 ? "moveTo" : "lineTo", to) && ok;
-				}
-			}
-			graphics.Invoke("endFill");
-			return ok;
-		}
-
-		bool AddShape(Movie& a_movie, Value& a_parent, Value& a_shape, std::uint32_t a_colour, const std::vector<Outline>& a_outlines)
-		{
-			a_movie.CreateObject(&a_shape, "flash.display.Shape");
-			return Fill(a_shape, a_colour, a_outlines) && Add(a_parent, a_shape);
-		}
-
-		Outline Box(double a_x, double a_y, double a_width, double a_height)
-		{
-			return { { a_x, a_y }, { a_x + a_width, a_y }, { a_x + a_width, a_y + a_height }, { a_x, a_y + a_height } };
-		}
 
 		// a line of the box in one piece with the short ticks at its ends; a_y is its outer edge, the ticks point down (1) or up (-1)
 		Outline Line(double a_from, double a_to, double a_y, int a_way, bool a_tickLeft, bool a_tickRight)
@@ -521,36 +528,6 @@ namespace ModifyMenu
 			}
 			return AddShape(a_movie, a_parent, a_shape, kWhite, both);
 		}
-
-		enum class Align { kLeft, kCenter, kRight };
-
-		// one line of text at a_x (its left end, middle or right end), its letters standing on a_base
-		bool AddText(Movie& a_movie, Value& a_parent, Value& a_text, const char* a_font, double a_size, double a_x, double a_base, double a_width, const char* a_string, Align a_align = Align::kLeft)
-		{
-			Value format;
-			a_movie.CreateObject(&a_text, "flash.text.TextField");
-			a_movie.CreateObject(&format, "flash.text.TextFormat");
-			if (!a_text.IsObject() || !format.IsObject()) {
-				return false;
-			}
-			format.SetMember("font", Value(a_font));
-			format.SetMember("size", Value(a_size));
-			format.SetMember("color", Value(kWhite));
-			format.SetMember("align", Value(a_align == Align::kLeft ? "left" : a_align == Align::kCenter ? "center" : "right"));
-			a_text.SetMember("embedFonts", Value(true));
-			a_text.SetMember("selectable", Value(false));
-			a_text.SetMember("mouseEnabled", Value(false));
-			a_text.SetMember("width", Value(a_width));
-			a_text.SetMember("height", Value(a_size * 1.7));
-			a_text.SetMember("x", Value(a_align == Align::kLeft ? a_x - kGutter : a_align == Align::kCenter ? a_x - a_width * 0.5 : a_x - a_width + kGutter));
-			a_text.SetMember("y", Value(a_base - kGutter - kAscent * a_size));
-			a_text.SetMember("defaultTextFormat", format);  // before the text: it decides how the text looks
-			a_text.SetMember("text", Value(a_string));
-			return Add(a_parent, a_text);
-		}
-
-		// where a text's letters stand when they are centred on a_middle
-		constexpr double Base(double a_middle, double a_size) { return a_middle + kCapHeight * a_size * 0.5; }
 
 		// where the box of the a_which-th thing a finish costs is: two side by side, then the next line
 		constexpr Point NeedBox(std::size_t a_which, double a_down = 0.0) { return { kNeedBoxX + (a_which % 2) * kNeedStepX, kNeedBoxY + a_down + (a_which / 2) * kNeedStep }; }
@@ -658,8 +635,8 @@ namespace ModifyMenu
 			{
 				GameMenuBase::OnRemovedFromMenuStack();
 				KnowStart(false);
-				BikeLook::shown = BikeLook::fitted.load();  // a choice that was only being looked at comes off again
-				g_line = -1;
+				ShowFitted();
+				g_line = g_flame = -1;
 				g_open = false;
 				g_noList = false;
 				REX::INFO("modify screen: closed");
@@ -694,6 +671,7 @@ namespace ModifyMenu
 					}
 				}
 				g_line = part < 0 ? row : -1;
+				g_flame = AtFlame() ? row : -1;
 				GameMenuBase::AdvanceMovie(a_delta, a_time);
 			}
 
@@ -917,7 +895,8 @@ namespace ModifyMenu
 					ListCores();
 					row = std::min(row, Count() - 1);
 				}
-				const bool lamp = AtHeadlight();
+				const bool lamp = AtHeadlight(), flame = AtFlame(), bags = AtBags();
+				const bool stay = !Bags::CanFit(Bags::kNone, g_things);  // build 185: the saddlebags can't come off, something is inside
 				const int  count = Count(), lines = kRows;
 				first = std::clamp(first, std::max(row - lines + 1, 0), row);
 
@@ -925,7 +904,7 @@ namespace ModifyMenu
 				headText = choosing ? Upper(kPartNames[part]) : "PARTS";
 				head.SetMember("text", Value(headText.c_str()));
 				const double from = kHeadX + Number(head, "textWidth") + kHeadGap;
-				bool         costs = choosing && !core;  // a core costs nothing
+				bool         costs = choosing && !core && !(bags && Bags::AllBuilt()) && !(flame && Flame::AllBuilt());  // a core costs nothing, nor do saddlebags and flames that are hers
 				for (std::size_t i = 0; !choosing && i < BikeLook::kParts; ++i) {
 					costs = costs || !BikeWear::PriceOf(i).empty();  // the same size for the whole list, so it doesn't jump from line to line
 				}
@@ -935,6 +914,7 @@ namespace ModifyMenu
 				for (std::size_t i = 0; !choosing && i < BikeLook::kParts; ++i) {
 					room = room || *Benefit(i, look[i].finish);
 				}
+				room = room || (bags && stay && !costs);  // the line that says so; with costs in the list it stands where they do, as none costs nothing
 				needDown = room ? kBenefitStep : 0.0;
 				const double bottom = (costs ? kBottom : kPartsBottom) + needDown;
 				Fill(frame, kWhite, { Line(kLeft, kHeadLeft, kTop, 1, true, false), Line(from, kRight, kTop, 1, false, true), Line(kLeft, kRight, bottom, -1, true, true) });
@@ -964,6 +944,17 @@ namespace ModifyMenu
 						r.text.clear();
 						fitted = static_cast<std::size_t>(n) == Headlight::fitted;
 						dim = !Buildable(static_cast<std::size_t>(n));
+					} else if (flame) {
+						r.called = Flame::kKinds[n].name;
+						r.text.clear();
+						fitted = static_cast<std::size_t>(n) == Flame::fitted;
+						dim = !Affordable(Flame::PriceOf(static_cast<std::size_t>(n)));
+					} else if (bags) {
+						const auto kind = static_cast<std::size_t>(n);
+						r.called = Bags::kPairs[n].name;
+						fitted = kind == Bags::fitted;
+						r.text = fitted && kind != Bags::kNone ? Saddlebags::OfAll(g_weight) : "";
+						dim = kind == Bags::kNone ? stay : !Affordable(Bags::PriceOf(kind));
 					} else if (choosing) {
 						const auto  number = FinishAt(n);
 						const auto& finish = BikeLook::FinishesOf(part)[number];
@@ -978,6 +969,11 @@ namespace ModifyMenu
 							r.left = BikeWear::Wears(n) ? std::format("{} %", BikeWear::Shown(n)) : "";
 						} else if (n == kHeadlightLine) {
 							r.text = Headlight::kKinds[Headlight::Lit()].name;
+						} else if (n == kFlameLine) {
+							r.text = Flame::kKinds[Flame::fitted].name;
+						} else if (n == kBagsLine) {
+							r.text.clear();
+							r.left = Bags::fitted == Bags::kNone ? "None" : Saddlebags::OfAll(g_weight);
 						} else {
 							const float charge = g_core;
 							r.text.clear();
@@ -1009,11 +1005,13 @@ namespace ModifyMenu
 				const auto repair = choosing ? std::vector<BikeLook::Need>{} : BikeWear::PriceOf(row);
 				const auto sel = static_cast<std::size_t>(row);
 				const auto price = lamp              ? Headlight::PriceOf(sel) :
+				                   flame             ? Flame::PriceOf(sel) :
+				                   bags              ? Bags::PriceOf(sel) :
 				                   choosing && !core ? BikeLook::PriceOf(part, FinishAt(row)) :
 				                                       std::span<const BikeLook::Need>{ repair };
-				const bool bare = choosing && !core && !lamp && BikeLook::NeedsPreWar(part, FinishAt(row));  // build 148
+				const bool bare = AtFinishes() && BikeLook::NeedsPreWar(part, FinishAt(row));  // build 148
 				ShowNeeds(price, lamp && !price.empty() && Headlight::NeedsScience(sel) ? std::format("{} 1", g_scienceName) : bare ? "Pre-War Part 0/1" : "", lamp && g_science);
-				ShowBenefit(core || lamp ? "" : choosing ? Benefit(static_cast<std::size_t>(part), FinishAt(row)) : sel < BikeLook::kParts ? Benefit(sel, look[sel].finish) : "", choosing ? part : row);
+				ShowBenefit(core || lamp || flame ? "" : bags ? (stay && sel == Bags::kNone ? "Empty them first" : "") : choosing ? Benefit(static_cast<std::size_t>(part), FinishAt(row)) : sel < BikeLook::kParts ? Benefit(sel, look[sel].finish) : "", choosing ? part : row);
 				if (!choosing) {
 					ShowHints(bottom, { { "A", "ENTER)", "CHOOSE" }, { "C", "R)", repair.empty() ? "" : "REPAIR", !Affordable(price) }, { "B", "TAB)", "DONE" } });
 				} else if (core) {
@@ -1021,6 +1019,10 @@ namespace ModifyMenu
 					ShowHints(bottom, { { "A", "ENTER)", c.fitted ? "" : !c.charge ? "TAKE OUT" : cores[0].fitted ? "PUT IN" : "SWAP" }, { "B", "TAB)", "BACK" } });
 				} else if (lamp) {
 					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", !Buildable(sel) }, { "B", "TAB)", "BACK" } });
+				} else if (flame) {
+					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", !Affordable(price) }, { "B", "TAB)", "BACK" } });
+				} else if (bags) {
+					ShowHints(bottom, { { "A", "ENTER)", sel == Bags::fitted ? "" : sel == Bags::kNone ? "TAKE OFF" : price.empty() ? "FIT" : "BUILD", sel == Bags::kNone ? stay : !Affordable(price) }, { "B", "TAB)", "BACK" } });
 				} else {
 					const auto other = BikeLook::FinishesOf(part)[FinishAt(row)].shine[1 - shine];
 					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", bare || !Affordable(price) }, { "C", "R)", other ? Upper(other) : "" }, { "B", "TAB)", "BACK" } });
@@ -1036,7 +1038,7 @@ namespace ModifyMenu
 				a_text.SetMember("y", Value(Base(a_middle, a_size) - kGutter - kAscent * a_size));
 			}
 
-			// build 75: the line about a pre-war part; the short words if the long ones don't fit in the box
+			// build 75: the line about a pre-war part (build 185: or why the saddlebags don't come off); the short words if the long ones don't fit in the box
 			void ShowBenefit(const char* a_text, int a_part)
 			{
 				benefit.SetMember("visible", Value(*a_text != 0));
@@ -1051,7 +1053,7 @@ namespace ModifyMenu
 					benefit.SetMember("text", Value(Benefit(static_cast<std::size_t>(a_part), 1, true)));
 				}
 				if (measured.size() < 4 && measured.insert(a_text).second) {
-					REX::INFO("modify screen: pre-war line \"{}\" is {:.0f} wide, {:.0f} fit{}", a_text, width, room, fits ? "" : std::format("; the short one instead, {:.0f} wide", Number(benefit, "textWidth")));
+					REX::INFO("modify screen: the line \"{}\" is {:.0f} wide, {:.0f} fit{}", a_text, width, room, fits ? "" : std::format("; the short one instead, {:.0f} wide", Number(benefit, "textWidth")));
 				}
 			}
 
@@ -1122,10 +1124,13 @@ namespace ModifyMenu
 
 			bool AtCore() const { return part == kCoreLine; }
 			bool AtHeadlight() const { return part == kHeadlightLine; }
+			bool AtFlame() const { return part == kFlameLine; }
+			bool AtBags() const { return part == kBagsLine; }
+			bool AtFinishes() const { return part >= 0 && !AtCore() && !AtHeadlight() && !AtFlame() && !AtBags(); }  // a part's
 
 			int Count() const
 			{
-				return static_cast<int>(part < 0 ? kPartNames.size() : AtCore() ? cores.size() : AtHeadlight() ? Headlight::kTypes : BikeLook::OfferedOn(part).size());
+				return static_cast<int>(part < 0 ? kPartNames.size() : AtCore() ? cores.size() : AtHeadlight() ? Headlight::kTypes : AtFlame() ? Flame::kColors : AtBags() ? Bags::kKinds : BikeLook::OfferedOn(part).size());
 			}
 
 			// build 135: the finish on a line of the open part's list; not its line's number any more, as some are taken out
@@ -1167,8 +1172,10 @@ namespace ModifyMenu
 				if (to != row && !Waiting()) {
 					Sound(kSoundMove);
 					row = to;
-					if (part >= 0 && !AtCore() && !AtHeadlight()) {
-						Try();  // the headlight's types aren't shown on the bike: it is only lit while she rides
+					if (AtFinishes()) {
+						Try();  // the headlight's types aren't shown on the bike: it is only lit while she rides; the flame's colours: FlameLookedAt
+					} else if (AtBags()) {
+						Bags::shown = static_cast<std::size_t>(row);
 					}
 					Refresh();
 				}
@@ -1186,6 +1193,12 @@ namespace ModifyMenu
 						row = g_core < 0.0f ? 0 : 1;  // what is in the bike
 					} else if (AtHeadlight()) {
 						row = static_cast<int>(Headlight::Lit());
+						shine = 0;
+					} else if (AtFlame()) {
+						row = static_cast<int>(Flame::fitted.load());
+						shine = 0;
+					} else if (AtBags()) {
+						row = static_cast<int>(Bags::fitted.load());
 						shine = 0;
 					} else {
 						const auto fit = BikeLook::fitted.load()[part];
@@ -1214,6 +1227,29 @@ namespace ModifyMenu
 					Headlight::fitted = type;
 					REX::INFO("modify screen: headlight fitted: {}", Headlight::kKinds[type].name);
 					Leave();
+				} else if (AtFlame()) {  // build 192
+					const auto color = static_cast<std::size_t>(row);
+					const auto price = Flame::PriceOf(color);
+					const bool can = Affordable(price);
+					Sound(can ? kSoundOK : kSoundBack);
+					if (!price.empty()) {
+						if (can) {
+							g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(part), { static_cast<std::uint8_t>(color), 0 } };
+						}
+						return;
+					}
+					Flame::Fit(color);
+					REX::INFO("modify screen: flame color fitted: {}", Flame::kKinds[color].name);
+					Leave();
+				} else if (AtBags()) {
+					const auto kind = static_cast<std::size_t>(row);
+					if (kind != Bags::fitted) {  // all of it on the main thread: paying, and whether they are empty when they come off
+						const bool can = Bags::CanFit(kind, g_things) && Affordable(Bags::PriceOf(kind));
+						Sound(can ? kSoundOK : kSoundBack);
+						if (can) {
+							g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(part), { static_cast<std::uint8_t>(kind), 0 } };
+						}
+					}
 				} else {
 					const auto price = BikeLook::PriceOf(part, FinishAt(row));
 					const bool can = Obtainable(part, FinishAt(row));
@@ -1252,12 +1288,19 @@ namespace ModifyMenu
 
 			void SwitchShine()
 			{
-				if (part >= 0 && !AtCore() && !AtHeadlight() && !Waiting() && BikeLook::FinishesOf(part)[FinishAt(row)].shine[0]) {
+				if (AtFinishes() && !Waiting() && BikeLook::FinishesOf(part)[FinishAt(row)].shine[0]) {
 					Sound(kSoundSwitch);
 					shine = 1 - shine;
 					Try();
 					Refresh();
 				}
+			}
+
+			// a choice that was only being looked at comes off the bike again
+			static void ShowFitted()
+			{
+				BikeLook::shown = BikeLook::fitted.load();
+				Bags::shown = Bags::fitted.load();
 			}
 
 			// back to the list of parts; what was only being looked at comes off again
@@ -1266,7 +1309,7 @@ namespace ModifyMenu
 				if (Waiting()) {
 					return;
 				}
-				BikeLook::shown = BikeLook::fitted.load();
+				ShowFitted();
 				row = part;
 				part = -1;
 				first = 0;
@@ -1278,7 +1321,7 @@ namespace ModifyMenu
 			void AskToClose(const char* a_why)
 			{
 				if (!g_leaving.exchange(true)) {
-					BikeLook::shown = BikeLook::fitted.load();
+					ShowFitted();
 					if (seen) {
 						Sound(kSoundClose);
 					}
@@ -1306,7 +1349,7 @@ namespace ModifyMenu
 			std::uint32_t                            counted{ 0 };  // g_counted when the screen was last drawn
 			std::string                              headText;
 			std::vector<Core>                        cores;       // the fusion core's list as it was last drawn
-			int                                      part{ -1 };  // the line of the list of parts that is open: a part's finishes, the headlight's types or the cores; -1 = the list of parts
+			int                                      part{ -1 };  // the line of the list of parts that is open: a part's finishes, the headlight's types, the saddlebags' kinds or the cores; -1 = the list of parts
 			int                                      row{ 0 };    // the chosen row of the open list
 			int                                      first{ 0 };  // the row at the top of what is visible of it
 			int                                      shine{ 0 };  // the shine level while choosing
@@ -1362,6 +1405,7 @@ namespace ModifyMenu
 				wait = 30;
 				CountJunk(false);
 				CountCores();
+				CountBags();
 			}
 		}
 		if (g_open && !a_bike) {
@@ -1410,6 +1454,8 @@ namespace ModifyMenu
 	}
 
 	int LookedAt() { return g_open && g_list && !g_leaving ? g_line.load() : -1; }
+
+	int FlameLookedAt() { return g_open && g_list && !g_leaving ? g_flame.load() : -1; }
 
 	bool Leaving() { return g_leaving; }
 

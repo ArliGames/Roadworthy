@@ -124,6 +124,15 @@ namespace BikeShape
 		return out.count ? out : Around(a_at);
 	}
 
+	float First(const Vec& a_from, const Vec& a_way)
+	{
+		const auto ahead = Least([&](const Vec& a, const Vec& b, const Vec& c) {
+			const float far = Meets(a_from, a_way, a, b, c);
+			return far >= 0.0f ? far : kNone;
+		});
+		return *std::ranges::min_element(ahead);
+	}
+
 	Order Around(const Vec& a_at) { return Sorted(Distances(a_at)); }
 
 	std::uint32_t Under(const Vec& a_at)

@@ -2,6 +2,7 @@
 
 #include "Platform.h"
 #include "RiderPose.h"
+#include "TyreWear.h"
 
 #include <filesystem>
 #include <sstream>
@@ -184,6 +185,14 @@ void Settings::Load()
 	tailOutSpinMS = ReadFloat(f, "Wheelspin", "TailOutSpinMS", d.tailOutSpinMS);
 	tailOutHz = ReadFloat(f, "Wheelspin", "TailOutHz", d.tailOutHz);
 	tailOutDamping = ReadFloat(f, "Wheelspin", "TailOutDamping", d.tailOutDamping);
+
+	handBrakeEnabled = ReadInt(f, "HandBrake", "Enabled", d.handBrakeEnabled ? 1 : 0) != 0;  // build 202
+	handBrakeForce = ReadFloat(f, "HandBrake", "ForceN", d.handBrakeForce);
+	handBrakeSlideDeg = std::clamp(ReadFloat(f, "HandBrake", "SlideDeg", d.handBrakeSlideDeg), 0.0f, 55.0f);
+	handBrakeSlideHardGround = ReadFloat(f, "HandBrake", "SlideHardGround", d.handBrakeSlideHardGround);
+	handBrakeSlideHz = ReadFloat(f, "HandBrake", "SlideHz", d.handBrakeSlideHz);
+	handBrakeSlideDamping = ReadFloat(f, "HandBrake", "SlideDamping", d.handBrakeSlideDamping);
+	handBrakeTurnG = ReadFloat(f, "HandBrake", "TurnG", d.handBrakeTurnG);
 
 	waterDeepM = ReadFloat(f, "Water", "DeepM", d.waterDeepM);  // build 139
 	waterDrag = ReadFloat(f, "Water", "DragAt1mDeep", d.waterDrag);
@@ -369,6 +378,9 @@ void Settings::Load()
 	dustHardMinKmh = ReadFloat(f, "Dust", "HardGroundMinKmh", d.dustHardMinKmh);
 	dustTrailMinKmh = ReadFloat(f, "Dust", "TrailMinKmh", d.dustTrailMinKmh);
 	dustLandingSec = ReadFloat(f, "Dust", "LandingPuffSec", d.dustLandingSec);
+	dustClouds = ReadInt(f, "Dust", "Clouds", d.dustClouds ? 1 : 0) != 0;  // build 203
+	dustCloudMinKmh = ReadFloat(f, "Dust", "CloudMinKmh", d.dustCloudMinKmh);
+	dustCloudSize = std::clamp(ReadFloat(f, "Dust", "CloudSize", d.dustCloudSize), 0.1f, 2.0f);
 	keyReload = ReadInt(f, "Keys", "ReloadIni", d.keyReload);
 	keyThrottle = ReadInt(f, "Keys", "Throttle", d.keyThrottle);
 	keyBrake = ReadInt(f, "Keys", "Brake", d.keyBrake);
@@ -436,6 +448,8 @@ void Settings::LogValues() const
 		holdSlopeDeg, spinEnabled, spinMaxKmh, spinFromThrottle, spinSwingDeg, spinLooseKmh, spinRoadKmh);
 	REX::INFO("  tail out while the rear tyre spins: up to {} deg on dirt ({} of it on hard ground), all of it from {} g sideways and {} m/s of spin, spring {} Hz damping {}",
 		tailOutMaxDeg, tailOutHardGround, tailOutFullAtG, tailOutSpinMS, tailOutHz, tailOutDamping);
+	REX::INFO("  hand brake {}: {} N, the tail out up to {} deg on dirt ({} of it on hard ground), spring {} Hz damping {}, turning at up to {} g",
+		handBrakeEnabled ? "on" : "off", handBrakeForce, handBrakeSlideDeg, handBrakeSlideHardGround, handBrakeSlideHz, handBrakeSlideDamping, handBrakeTurnG);
 	REX::INFO("  water: too deep from {} m; drag {} N/(m/s)^2 at 1 m deep, with the depth to the power of {}, at most {} m/s^2; sinking {}; splashes {} (size x{}), sound {} (attenuation {:+})",
 		waterDeepM, waterDrag, waterDragPower, waterMaxSlowMS2, waterSinkDrag, waterSplashes, waterSplashSize, waterSound, waterSoundAttenuation);
 	REX::INFO("  water in the engine: from {} m deep, filling up takes x{} as long, {} % of wear on the way",
@@ -464,7 +478,7 @@ void Settings::LogValues() const
 		tyreSoundEnabled, tyreSquealID, tyreSquealAttenuation, tyreDirtID, tyreDirtAttenuation, tyreMinKmh, tyreSlideMS);
 	REX::INFO("  sound in the air {}: after {} s off the ground, revs climb {}/s and fall {}/s with the throttle; landing pulls them back at {}/s for {} s; landing chirp {}: revs {} of their range off, {} s",
 		soundAirRevs, soundAirDelaySec, soundAirRiseRate, soundAirFallRate, soundLandRate, soundLandSec, landingChirp, landingChirpMinGap, landingChirpSec);
-	REX::INFO("  wear: crash damage x{}, wheels last {} km (old) / {} km (pre-war); enemies ridden into: damage x{}; her companion rides along: {}; at a stop the bike tips {} deg, a foot on the ground", crashDamage, wheelsOldKm, wheelsPreWarKm, hitDamage, passenger ? "yes" : "no", footDownTiltDeg);
+	REX::INFO("  wear: crash damage x{}, wheels last {:.0f} km (old) / {:.0f} km (pre-war), less with burnouts and slides (build 216); enemies ridden into: damage x{}; her companion rides along: {}; at a stop the bike tips {} deg, a foot on the ground", crashDamage, wheelsOldKm / TyreWear::kRolling, wheelsPreWarKm / TyreWear::kRolling, hitDamage, passenger ? "yes" : "no", footDownTiltDeg);
 	REX::INFO("  headlight: reach x{}", headlightReach);
 	REX::INFO("  debug: renderMethod {} rayLayer {} gamepad {} renderTranspose {} crash log {} test tools {}", renderMethod, rayLayer, useGamepad, renderTranspose, crashLog, testTools);
 	REX::INFO("  ride recorder {}: key {:X} saves the last {} s; automatic saves {} when a body point moves more than {} units in a frame ({} s before, {} s after, at most {}, {} s apart)",
