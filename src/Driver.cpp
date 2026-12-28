@@ -1285,7 +1285,7 @@ namespace Driver
 				alignas(16) std::byte    room[kRoom * sizeof(RE::hknpCollisionResult)];
 			};
 			static_assert(offsetof(Collector, furthest) == 0x10 && offsetof(Collector, hits) == 0x20 && offsetof(Collector, count) == 0x28 && offsetof(Collector, room) == 0x30);
-			using query_t = void(RE::bhkWorldM*, const RE::NiPoint3*, float, Collector*, std::uint64_t);
+			using query_t = void(RE::bhkWorldM*, const RE::NiPoint3A*, float, Collector*, std::uint64_t);
 			static REL::Relocation<query_t>       query{ REL::ID(2278292) };
 			static REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE::hknpAllHitsCollector[0] };
 
@@ -1301,7 +1301,8 @@ namespace Driver
 			Collector    found;
 			found.vtbl = vtbl.address();
 			found.hits = reinterpret_cast<RE::hknpCollisionResult*>(found.room);
-			const RE::NiPoint3 centre = ToGame(a_centre);
+			const auto          spot = ToGame(a_centre);
+			const RE::NiPoint3A centre{ spot.x, spot.y, spot.z };  // build 219: 1.10.163 reads it in one piece (movaps at 1DA5C04), which needs it on a 16-byte boundary: it crashed as she got on
 			query(world, &centre, a_radius * kUnitsPerMetre, &found, kSolid);
 
 			constexpr float kHavok = 0.0142875f;  // havok units per game unit
@@ -8944,9 +8945,9 @@ namespace Driver
 		// as up to build 78 (KeepRideView).
 		void InstallFirstPersonHooks()
 		{
-			const std::uintptr_t look = REL::ID(2248260).address() + 0x77;   // FirstPersonState::Update: call 1021BE0, the look for sitting
-			const std::uintptr_t yaw = REL::ID(2233281).address() + 0x42;    // the player's movement: call 102B1E0
-			const std::uintptr_t pitch = REL::ID(2233281).address() + 0x57;  // the player's movement: call 1027080
+			const std::uintptr_t look = Hooks::Place(2248260, 0x77, 0x60);   // FirstPersonState::Update: call 1021BE0, the look for sitting
+			const std::uintptr_t yaw = Hooks::Place(2233281, 0x42, 0x38);    // the player's movement: call 102B1E0
+			const std::uintptr_t pitch = Hooks::Place(2233281, 0x57, 0x4D);  // the player's movement: call 1027080
 			const bool lookOk = CallsTo(look, REL::ID(2248271).address());
 			const bool yawOk = CallsTo(yaw, REL::ID(2248414).address());
 			const bool pitchOk = CallsTo(pitch, REL::ID(2248355).address());
@@ -8994,9 +8995,13 @@ namespace Driver
 			// lea rbx,[r14+128h]; mov rax,[rbx]; mov rcx,rbx; sete [rbp+160h]; call [rax+120h]  (rcx = the moved actor's ActorState)
 			static constexpr std::uint8_t kExpected[] = { 0x49, 0x8D, 0x9E, 0x28, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x03, 0x48, 0x8B, 0xCB,
 				0x0F, 0x94, 0x85, 0x60, 0x01, 0x00, 0x00, 0xFF, 0x90, 0x20, 0x01, 0x00, 0x00 };
-			const std::uintptr_t site = REL::ID(2229934).address() + kSeatedAskOffset;
-			const std::uintptr_t from = site + 6 - sizeof(kExpected);
-			const bool           asKnown = std::memcmp(reinterpret_cast<const void*>(from), kExpected, sizeof(kExpected)) == 0;
+			const std::uintptr_t site = Hooks::Place(2229934, kSeatedAskOffset, 0x153);
+			// 1.10.163: lea rcx,[rdi+128h]; movaps [rsp+1F0h],xmm6; movaps [rsp+1E0h],xmm7; sete [rbp+140h]; call [rax+120h]
+			static constexpr std::uint8_t kExpectedThen[] = { 0x48, 0x8D, 0x8F, 0x28, 0x01, 0x00, 0x00, 0x0F, 0x29, 0xB4, 0x24, 0xF0, 0x01, 0x00, 0x00,
+				0x0F, 0x29, 0xBC, 0x24, 0xE0, 0x01, 0x00, 0x00, 0x0F, 0x94, 0x85, 0x40, 0x01, 0x00, 0x00, 0xFF, 0x90, 0x20, 0x01, 0x00, 0x00 };
+			const std::span<const std::uint8_t> expected = Hooks::OldGame() ? std::span<const std::uint8_t>{ kExpectedThen } : std::span<const std::uint8_t>{ kExpected };
+			const std::uintptr_t from = site + 6 - expected.size();
+			const bool           asKnown = std::memcmp(reinterpret_cast<const void*>(from), expected.data(), expected.size()) == 0;
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
 			if (!asKnown || tramp.free_size() < 16) {
@@ -9044,10 +9049,10 @@ namespace Driver
 			// add rcx,128h; mov rax,[rcx]; call [rax+120h]  (rcx = her ActorState)
 			static constexpr std::uint8_t kExpected[] = { 0x48, 0x81, 0xC1, 0x28, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x01, 0xFF, 0x90, 0x20, 0x01, 0x00, 0x00 };
 			const std::uintptr_t fn = REL::ID(2233006).address();
-			const std::uintptr_t site = fn + kFootSeatedAskOffset;
+			const std::uintptr_t site = Hooks::Place(2233006, kFootSeatedAskOffset, 0x28);
 			const std::uintptr_t from = site + 6 - sizeof(kExpected);
 			const bool           asKnown = std::memcmp(reinterpret_cast<const void*>(from), kExpected, sizeof(kExpected)) == 0 &&
-			                     CallsTo(fn + kFootPlacementCallOffset, REL::ID(2236494).address());
+			                     CallsTo(fn + (Hooks::OldGame() ? 0x41 : kFootPlacementCallOffset), REL::ID(2236494).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
 			if (!asKnown || tramp.free_size() < 16) {
@@ -9099,7 +9104,7 @@ namespace Driver
 				REX::INFO("passenger: off ([Ride] Passenger=0)");
 				return;
 			}
-			const std::uintptr_t site = REL::ID(2234200).address() + kUpdatedAskOffset;
+			const std::uintptr_t site = Hooks::Place(2234200, kUpdatedAskOffset, 0x61);
 			const bool           asKnown = CallsTo(site, REL::ID(2234226).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
@@ -9533,7 +9538,7 @@ namespace Driver
 
 		void InstallFadeInsideAskHook()
 		{
-			const std::uintptr_t site = REL::ID(2248393).address() + kFadeInsideAskOffset;
+			const std::uintptr_t site = Hooks::Place(2248393, kFadeInsideAskOffset, 0x180);
 			const bool           asKnown = CallsTo(site, REL::ID(2214660).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
@@ -9567,7 +9572,7 @@ namespace Driver
 
 		void InstallNoCommandPromptHook()
 		{
-			const std::uintptr_t site = REL::ID(2222143).address() + kTakesOrdersAskOffset;
+			const std::uintptr_t site = Hooks::Place(2222143, kTakesOrdersAskOffset, 0x43);  // in 1.10.163 the question is a function of its own
 			const bool           asKnown = CallsTo(site, REL::ID(2230148).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
@@ -9604,7 +9609,7 @@ namespace Driver
 
 		void InstallAutoDoorAskHook()
 		{
-			const std::uintptr_t site = REL::ID(2198702).address() + kAutoDoorAskOffset;
+			const std::uintptr_t site = Hooks::Place(2198702, kAutoDoorAskOffset, 0xC2);
 			const bool           asKnown = CallsTo(site, REL::ID(2268249).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
@@ -9635,7 +9640,7 @@ namespace Driver
 
 		void InstallLookAfterDrawing()
 		{
-			const std::uintptr_t site = REL::ID(2228917).address() + kFrameWaitOffset;
+			const std::uintptr_t site = Hooks::Place(2228917, kFrameWaitOffset, 0x6FB);
 			const bool           asKnown = CallsTo(site, REL::ID(2227538).address());
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
@@ -10065,9 +10070,7 @@ namespace Driver
 					dropDone(proc.data() + 0x38);
 					dropCopies(proc.data() + 0x08);
 				}
-				using assign_t = RE::BSModelDB::Handle* (*)(RE::BSModelDB::Handle*, RE::BSModelDB::Handle);
-				static REL::Relocation<assign_t> assign{ REL::ID(2197682) };  // 43DD50, as Pieces::LetGo
-				assign(&held, nullptr);
+				Pieces::LetGoOf(held);  // build 218: one function for both places
 				return out;
 			}
 

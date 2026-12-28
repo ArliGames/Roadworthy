@@ -1,6 +1,7 @@
 # Roadworthy: the source code
 
-Roadworthy is a rideable motorcycle for Fallout 4 (1.11.240, F4SE 0.7.9), by ArliGames. This is the source of `Roadworthy.dll`.
+Roadworthy is a rideable motorcycle for Fallout 4 (1.11.240 with F4SE 0.7.9, and 1.10.163 with F4SE 0.6.23), by ArliGames.
+This is the source of `Roadworthy.dll`; one DLL runs on both versions of the game.
 
 **To play, you don't need anything from here.** Get the mod from [its page on Nexus Mods](https://www.nexusmods.com/fallout4/mods/113013).
 Questions and bug reports are welcome there too.
@@ -22,9 +23,14 @@ In the versions used, each with its own license beside it:
 
 | Folder | Library | License |
 |---|---|---|
-| `lib/commonlibf4` | libxse/commonlibf4 | GPL-3.0 with exceptions |
-| `lib/commonlibf4/lib/commonlib-shared` | libxse/commonlib-shared | GPL-3.0 with exceptions |
+| `lib/commonlibf4` | libxse/commonlibf4, changed | GPL-3.0 with exceptions |
+| `lib/commonlibf4/lib/commonlib-shared` | libxse/commonlib-shared, changed | GPL-3.0 with exceptions |
 | `extern/spdlog` | gabime/spdlog 1.16.0 | MIT |
+
+The first two were changed so that one DLL runs on both versions of the game. Part of the table of function numbers for 1.10.163
+([OldIDs.h](lib/commonlibf4/lib/commonlib-shared/include/REL/OldIDs.h)) is from
+[CommonLibF4 AV by LucaDotGit](https://github.com/LucaDotGit/CommonLibF4), which is based on CommonLibF4 NG by alandtse, under the same
+license with the same exceptions. See [NOTICE.txt](NOTICE.txt).
 
 ## Building
 

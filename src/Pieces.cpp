@@ -2,6 +2,7 @@
 
 #include "BikeLook.h"
 #include "BikeWear.h"
+#include "Hooks.h"
 #include "Platform.h"
 
 #include <algorithm>
@@ -49,9 +50,7 @@ namespace Pieces
 
 		void LetGo(std::size_t a_which)
 		{
-			using func_t = RE::BSModelDB::Handle* (*)(RE::BSModelDB::Handle*, RE::BSModelDB::Handle);
-			static REL::Relocation<func_t> assign{ REL::ID(2197682) };  // 43DD50
-			assign(&held[a_which], nullptr);
+			LetGoOf(held[a_which]);
 		}
 
 		// where the game hangs a piece: the fifth node under the cell's. It takes it for granted
@@ -105,6 +104,22 @@ namespace Pieces
 			const RE::NiPointer<RE::BSTempEffect> piece{ make(room, a_cell, kSeconds, a_piece.model, nullptr, &at, &turn, &speed, &spin, 1.0f, false, false, false) };
 			return *reinterpret_cast<RE::NiAVObject* const*>(reinterpret_cast<const std::byte*>(piece.get()) + 0x30) != nullptr;  // its 3D; the game's list holds it from here on
 		}
+	}
+
+	void LetGoOf(RE::BSModelDB::Handle& a_held)
+	{
+		if (Hooks::OldGame()) {  // 1.10.163 has this inside each of its callers; what they do: the last one to hold it puts it on the list of those to be let go
+			using release_t = void (*)(std::byte*, RE::BSModelDB::Handle);
+			static REL::Relocation<std::byte**> models{ REL::ID(45807) };   // 58CD0A0; the list of models is at +100, as now
+			static REL::Relocation<release_t>   release{ REL::ID(210964) };  // EA70
+			if (const auto was = std::exchange(a_held, nullptr); was && *models) {
+				release(*models + 0x100, was);
+			}
+			return;
+		}
+		using func_t = RE::BSModelDB::Handle* (*)(RE::BSModelDB::Handle*, RE::BSModelDB::Handle);
+		static REL::Relocation<func_t> assign{ REL::ID(2197682) };  // 43DD50
+		assign(&a_held, nullptr);
 	}
 
 	void KeepReady(bool a_wanted)

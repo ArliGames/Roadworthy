@@ -28,7 +28,7 @@ namespace HotRodder
 
 	void Install()
 	{
-		const auto site = REL::ID(2223020).address() + 0x2E0;  // A617B0 (xref.py names the byte after the E8: tools\re\check_calls.py)
+		const auto site = Hooks::Place(2223020, 0x2E0, 0x2A6);  // A617B0 (xref.py names the byte after the E8: tools\re\check_calls.py)
 		auto&      tramp = REL::GetTrampoline();
 		if (!Hooks::CallsTo(site, REL::ID(2193019).address()) || tramp.free_size() < 14) {
 			REX::ERROR("Hot Rodder: the issues' messages stay the game's, its code for them is changed by something else or there is no room ({} bytes)", tramp.free_size());

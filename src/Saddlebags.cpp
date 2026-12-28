@@ -217,7 +217,7 @@ namespace Saddlebags
 		const std::uintptr_t fillIn = REL::ID(2222835).address();  // A534F0
 		// As the menu opens (A55B50) and after each thing moved (A54560). Build 184b: each one byte earlier, build 184 looked behind the E8 and so
 		// had no limit (tools\re\check_calls.py looks them up in the game's file)
-		const std::array sites{ REL::ID(2222851).address() + 0x25, REL::ID(2222840).address() + 0x116 };
+		const std::array sites{ Hooks::Place(2222851, 0x25, 0x25), Hooks::Place(2222840, 0x116, 0x127) };
 		auto&            tramp = REL::GetTrampoline();
 		if (!std::ranges::all_of(sites, [&](std::uintptr_t a_site) { return Hooks::CallsTo(a_site, fillIn); }) || tramp.free_size() < 32) {
 			REX::ERROR("saddlebags: no weight limit, the game's code for it is changed by something else or there is no room ({} bytes)", tramp.free_size());

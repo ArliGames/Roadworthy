@@ -11,6 +11,9 @@ namespace Pieces
 	// every frame: reads the models ahead, one a frame, while a part may break (a_wanted), and lets go of them when none may
 	void KeepReady(bool a_wanted);
 
+	// lets go of a model of the game's (build 218: also for the first-person handlebar), with the game's own code
+	void LetGoOf(RE::BSModelDB::Handle& a_held);
+
 	// a_parts: one bit per part (BikeLook). a_speed: the bike's, game units a second
 	void Throw(std::uint32_t a_parts, RE::NiAVObject* a_bike, RE::TESObjectCELL* a_cell, const RE::NiPoint3& a_speed);
 }
