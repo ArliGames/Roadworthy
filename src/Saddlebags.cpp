@@ -47,9 +47,9 @@ namespace Saddlebags
 			const auto container = *a_container;
 			g_originalFillIn(a_weights, a_container);
 			if (IsOurs(container)) {
-				a_weights->containerMaxEncumbrance = kHolds;
+				a_weights->containerMaxEncumbrance = Holds();
 				// never more than it holds: the game would take the space left, a number below 0, for a very large one
-				a_weights->containerCurrEncumbrance = std::min(Storage()->GetWeightInContainer(), kHolds);
+				a_weights->containerCurrEncumbrance = std::min(Storage()->GetWeightInContainer(), Holds());
 			}
 		}
 
@@ -77,7 +77,7 @@ namespace Saddlebags
 		{
 			if (!a_fromContainer && a_count && IsOurs(a_menu->containerRef) && !OneFits(a_menu, a_index, a_count)) {
 				RE::SendHUDMessage::ShowHUDMessage("The saddlebags can't carry any more.", nullptr, true, false);
-				REX::INFO("saddlebags: full, {:.1f} of {:.0f} weight", a_menu->disableHeavyFunc.containerCurrEncumbrance, kHolds);
+				REX::INFO("saddlebags: full, {:.1f} of {:.0f} weight", a_menu->disableHeavyFunc.containerCurrEncumbrance, Holds());
 				return;
 			}
 			g_originalTransfer(a_menu, a_index, a_count, a_fromContainer);
@@ -229,7 +229,7 @@ namespace Saddlebags
 		REL::Relocation<std::uintptr_t> vtbl{ RE::VTABLE::ContainerMenu[0] };
 		g_originalTransfer = reinterpret_cast<TransferFn>(vtbl.write_vfunc(0x15, reinterpret_cast<std::uintptr_t>(&TransferHook)));
 		g_originalWriteWeight = reinterpret_cast<WriteWeightFn>(vtbl.write_vfunc(0x1E, reinterpret_cast<std::uintptr_t>(&WriteWeightHook)));  // build 185
-		REX::INFO("saddlebags: they hold {:.0f}, by the game's own weight limit for companions; trampoline room left {} bytes", kHolds, tramp.free_size());
+		REX::INFO("saddlebags: they hold {:.0f}, by the game's own weight limit for companions; trampoline room left {} bytes", Holds(), tramp.free_size());
 	}
 
 	bool LookedAt(RE::TESObjectREFR* a_bike)
@@ -305,6 +305,6 @@ namespace Saddlebags
 			return;
 		}
 		const auto held = Look();
-		REX::INFO("saddlebags: {}: {} things of {} kinds, {:.1f} of {:.0f} weight ({:08X})", a_when, held.things, held.kinds, held.weight, kHolds, storage->GetFormID());
+		REX::INFO("saddlebags: {}: {} things of {} kinds, {:.1f} of {:.0f} weight ({:08X})", a_when, held.things, held.kinds, held.weight, Holds(), storage->GetFormID());
 	}
 }

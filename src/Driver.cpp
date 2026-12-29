@@ -12,8 +12,11 @@
 #include "BikeWear.h"
 #include "BulletHoles.h"
 #include "DoorTrack.h"
+#include "EngineHeat.h"
 #include "Dust.h"
 #include "ExtraBones.h"
+#include "Distance.h"
+#include "Fenders.h"
 #include "FlameColors.h"
 #include "FootDown.h"
 #include "GameKeys.h"
@@ -23,13 +26,16 @@
 #include "Holotape.h"
 #include "HotRodder.h"
 #include "Hooks.h"
+#include "Injector.h"
+#include "KneelView.h"
 #include "LookLimit.h"
 #include "MapMarker.h"
-#include "KneelView.h"
 #include "ModifyMenu.h"
+#include "Mods.h"
 #include "MountMove.h"
 #include "Pieces.h"
 #include "Quest.h"
+#include "PartsSave.h"
 #include "Passenger.h"
 #include "Ram.h"
 #include "Smoke.h"
@@ -83,6 +89,7 @@
 
 #include "EulerFit.h"
 #include "Platform.h"
+#include "RidePerks.h"
 #include "RiderPose.h"
 #include "RestPose.inc"
 #include "Settings.h"
@@ -114,8 +121,10 @@ namespace Driver
 		constexpr std::uint32_t kRecordLookVersion = 1;
 		constexpr std::uint32_t kRecordBuilt = 'BULT';  // build 48: the pre-war parts she has built, one bit per part (u32)
 		constexpr std::uint32_t kRecordBuiltVersion = 1;
-		constexpr std::uint32_t kRecordWear = 'WEAR';  // build 55: how worn each part is (BikeWear::Lost: two floats per part, in BikeLook's order)
+		constexpr std::uint32_t kRecordWear = 'WEAR';  // build 55: how worn each part is (PartsSave::OldLost: two floats per part, in BikeLook's order)
 		constexpr std::uint32_t kRecordWearVersion = 1;
+		constexpr std::uint32_t kRecordParts = 'MODL';  // build 222: each part's Model, those that are hers and how worn each is (PartsSave::Parts); the two records above go on for 1.5.0
+		constexpr std::uint32_t kRecordPartsVersion = 1;
 		constexpr std::uint32_t kRecordTape = 'TAPE';  // build 60: the holotape's settings, and whether she has been given it (Holotape::Saved, u32)
 		constexpr std::uint32_t kRecordTapeVersion = 1;
 		constexpr std::uint32_t kRecordRecovery = 'RCVY';  // build 133: the game's days passed at the last Emergency Recovery (float); only there once one was done
@@ -128,6 +137,10 @@ namespace Driver
 		constexpr std::uint32_t kRecordLampVersion = 1;
 		constexpr std::uint32_t kRecordBags = 'BAGS';  // build 185: the saddlebags' kinds she has built and the one on the bike (Bags::Saved); what is in them the game saves
 		constexpr std::uint32_t kRecordBagsVersion = 1;
+		constexpr std::uint32_t kRecordDistance = 'DIST';  // build 225: how far she has ridden in all, and the perks she has for it (Distance::Saved)
+		constexpr std::uint32_t kRecordDistanceVersion = 1;
+		constexpr std::uint32_t kRecordFenders = 'FEND';  // build 224: which fenders are on (Fenders::Kind)
+		constexpr std::uint32_t kRecordFendersVersion = 1;
 		constexpr std::uint32_t kRecordFlame = 'FLAM';  // build 192: the flame's colours she has built and the one that burns (Flame::Saved)
 		constexpr std::uint32_t kRecordFlameVersion = 1;
 		struct SavedLamp
@@ -374,6 +387,8 @@ namespace Driver
 				int                wades{ 0 }, sprays{ 0 };  // ... shown since she was last out of the water (for the log)
 				float              biggest{ 0.0f };
 			} water;
+			Injector injector;     // build 226: how much of her health went within the last seconds
+			Pump     pump;         // build 227
 			WaterLost::Bike lost;  // build 145: too deep in water to get on; when it's back by the cave near Red Rocket
 			struct EngineWater  // build 142: water in the engine; not in Water, which is wiped at getting on
 			{
@@ -382,6 +397,15 @@ namespace Driver
 				float               most{ 0.0f }, wore{ 0.0f };  // since it was last dry (for the log)
 				double              since{ 0.0 };
 			} engineWater;
+			struct Heat  // build 232: how hot the engine is, and its ticking as it cools
+			{
+				EngineHeat::Engine engine;
+				float  days{ -1.0f };      // the game's days passed, at the last frame
+				float  ran{ 0.0f };        // s the engine has run since it was last off (for the log, as the rest)
+				double lookAt{ 0.0 };      // when to look again whether the parked bike stands in water
+				bool   inWater{ false }, told{ true }, failed{ false };
+				int    ticks{ 0 }, heard{ 0 };
+			} heat;
 			DoorTrack::Track  track;  // build 177: where this ride has just been, for a door that takes her (LeaveBikeAtDoor)
 			GetOffButton      getOff;  // Activate, held or clicked, gets her off (build 180: a file of its own)
 			std::uint32_t     activations{ 0 }, holstered{ 0 };
@@ -868,9 +892,12 @@ namespace Driver
 			std::uint32_t hookCallsLastSecond{ 0 };
 		};
 
+		// Build 231: made once and never destroyed. What it holds of the game's (her first-person body while the handlebar's copy hangs on it, lights, the layer
+		// that switches controls off) was let go as Windows closed the process, after the game had taken itself down: quitting while riding in first person
+		// ended in "pure virtual function call" (CRASHES.md crash 8). Up to 230: static State s.
 		State& S()
 		{
-			static State s;
+			static State& s = *new State;
 			return s;
 		}
 
@@ -2140,7 +2167,7 @@ namespace Driver
 		void UpdateBodyMotion(RE::TESObjectREFR* a_ref);
 		void AnimateParts(RE::TESObjectREFR* a_ref, const Vec3& a_pos, const Quat& a_rot);
 		void UpdateLook();
-		namespace BikeMesh { std::string Name(const BikeLook::Look& a_look); }
+		namespace BikeMesh { std::string Name(const BikeLook::Look& a_look); std::string Strengths(); }
 		void PropagateParts();
 		void UpdatePose(float a_dt, double a_now);
 		void LogCamera(double a_now);
@@ -2194,6 +2221,7 @@ namespace Driver
 		void UpdateWaterEngine(float a_dt, double a_now);
 		void TellBroken(std::uint32_t a_before, bool a_say);
 		void UpdateHits(RE::TESObjectREFR* a_bike);
+		void UpdateInjector(float a_dt);  // build 226
 		bool EngineRunning();
 		bool Inserting();
 		bool GettingOnOrOff() { return S().riding && S().mount.move; }  // builds 179 and 181: a movement of getting on or off is still running
@@ -2207,6 +2235,7 @@ namespace Driver
 		Rider::Xf ToXf(const RE::NiTransform& a_t);
 		void UpdateMotion(float a_dt);
 		void UpdateSound(float a_dt);
+		void UpdateTicking(RE::TESObjectREFR* a_ref, float a_dt, double a_now);  // build 232
 		float RoadPitch(float* a_load);
 
 		// The game's MoveTo: Papyrus ObjectReference.MoveTo, F4SE's MoveRefrToPosition (Fallout4.exe+1181020, ID 2254251).
@@ -2798,6 +2827,9 @@ namespace Driver
 				REX::INFO("mount: weapon was drawn, holstering it");
 			}
 			s.getOff = {};
+			s.injector.Reset();  // build 226
+			s.pump.Reset();
+			REX::INFO("distance: {:.2f} miles ridden so far", Distance::Miles());  // build 225
 			GameKeys::Learn();       // build 152
 			s.padMost = {};          // build 191
 			TakeOffPhysicsStep();  // build 85: before anything puts her on the seat
@@ -3817,6 +3849,8 @@ namespace Driver
 				return;
 			}
 			UpdateHits(ref);
+			UpdateInjector(frameDt);
+			UpdateTicking(ref, frameDt, now);  // build 232
 			EndRideIfTaken(ref, "in the frame");  // build 81c: before anything puts her on the seat again
 			// build 82, Arli: a conversation started at her while riding (someone walks up and talks to her, a quest's scene): "we'll
 			// have it pull her off the bike". She gets off as with the button. Up to build 81 the ride went on, the bike's keys still read
@@ -4048,21 +4082,24 @@ namespace Driver
 				} else {
 					REX::ERROR("co-save: failed to write the look");
 				}
-				const std::uint32_t built = BikeLook::built;
+				const std::uint32_t built = PartsSave::OldBuilt();
 				if (a_intfc->WriteRecord(kRecordBuilt, kRecordBuiltVersion, &built, sizeof(built))) {
 					REX::INFO("co-save: parts built written ({:02X})", built);
 				} else {
 					REX::ERROR("co-save: failed to write the parts built");
 				}
-				BikeWear::Lost lost{};
-				for (std::size_t i = 0; i < lost.size(); ++i) {
-					lost[i] = { BikeWear::lost[i][0], BikeWear::lost[i][1] };
-				}
+				const auto lost = PartsSave::OldWear();
 				static_assert(sizeof(lost) == BikeLook::kParts * 2 * sizeof(float));
 				if (a_intfc->WriteRecord(kRecordWear, kRecordWearVersion, &lost, sizeof(lost))) {
 					REX::INFO("co-save: condition written ({})", BikeWear::Conditions());
 				} else {
 					REX::ERROR("co-save: failed to write the condition");
+				}
+				const auto parts = PartsSave::ToSave();  // build 222
+				if (a_intfc->WriteRecord(kRecordParts, kRecordPartsVersion, &parts, sizeof(parts))) {
+					REX::INFO("co-save: models written ({})", BikeMesh::Strengths());
+				} else {
+					REX::ERROR("co-save: failed to write the models");
 				}
 			}
 			{
@@ -4074,6 +4111,18 @@ namespace Driver
 				}
 			}
 			{
+				const auto distance = Distance::ToSave();
+				if (a_intfc->WriteRecord(kRecordDistance, kRecordDistanceVersion, &distance, sizeof(distance))) {
+					REX::INFO("co-save: distance written ({:.2f} miles, perks {:X})", Distance::Miles(), distance.had);
+				} else {
+					REX::ERROR("co-save: failed to write the distance");
+				}
+				const std::uint32_t fenders = Fenders::fitted;
+				if (a_intfc->WriteRecord(kRecordFenders, kRecordFendersVersion, &fenders, sizeof(fenders))) {
+					REX::INFO("co-save: fenders written ({})", Fenders::kNames[fenders]);
+				} else {
+					REX::ERROR("co-save: failed to write the fenders");
+				}
 				const auto bags = Bags::ToSave();
 				if (a_intfc->WriteRecord(kRecordBags, kRecordBagsVersion, &bags, sizeof(bags))) {
 					REX::INFO("co-save: saddlebags written ({} fitted, built {:X})", Bags::kPairs[bags.fitted].name, bags.built);
@@ -4155,6 +4204,9 @@ namespace Driver
 		{
 			auto&         s = S();
 			std::uint32_t type = 0, version = 0, length = 0;
+			std::uint32_t      builtBefore = 0;       // build 222: what the records of builds up to 221 say, for a save without the models' record
+			PartsSave::OldLost lostBefore{};
+			bool               models = false;
 			while (a_intfc->GetNextRecordInfo(type, version, length)) {
 				if (type == kRecordCrate && version == kRecordVersion && length == sizeof(CrateRecord)) {
 					CrateRecord rec{};
@@ -4190,7 +4242,7 @@ namespace Driver
 					if (a_intfc->ReadRecordData(look.data(), sizeof(look)) == sizeof(look)) {
 						for (std::size_t i = 0; i < look.size(); ++i) {
 							if (look[i].finish >= BikeLook::FinishesOf(i).size() || look[i].shine > 1) {
-								REX::WARN("co-save: part {} has finish {}/{}, which this build doesn't know; old instead", i, look[i].finish, look[i].shine);
+								REX::WARN("co-save: part {} has finish {}/{}, which this build doesn't know; the original instead", i, look[i].finish, look[i].shine);
 								look[i] = {};
 							}
 							if (const auto instead = BikeLook::Instead(i, look[i].finish); instead != look[i].finish) {  // build 135
@@ -4200,28 +4252,28 @@ namespace Driver
 						}
 						BikeLook::fitted = look;
 						BikeLook::shown = look;
-						for (std::size_t i = BikeLook::kPanels + 1; i < look.size(); ++i) {
-							if (look[i].finish != 0) {
-								BikeLook::built |= 1u << i;  // on the bike, so it's hers (a save from build 47, where all was free)
-							}
+						if (look[BikeLook::kTrim].finish != 0) {
+							BikeLook::built |= 1u << BikeLook::kTrim;  // on the bike, so it's hers (a save from build 47, where all was free); the other parts: PartsSave::FromOld
 						}
 						REX::INFO("co-save: look read ({})", BikeMesh::Name(look));
 					}
 				} else if (type == kRecordBuilt && version == kRecordBuiltVersion && length == sizeof(std::uint32_t)) {
 					std::uint32_t built = 0;
 					if (a_intfc->ReadRecordData(&built, sizeof(built)) == sizeof(built)) {
-						BikeLook::built |= built & ((1u << BikeLook::kParts) - 1) & ~(1u << BikeLook::kPanels);
+						builtBefore = built;
+						BikeLook::built |= built & (1u << BikeLook::kTrim);
 						REX::INFO("co-save: parts built read ({:02X})", built);
 					}
-				} else if (type == kRecordWear && version == kRecordWearVersion && length <= sizeof(BikeWear::Lost) && length % (2 * sizeof(float)) == 0) {
-					BikeWear::Lost lost{};  // shorter if there are more parts by now: those are whole
+				} else if (type == kRecordWear && version == kRecordWearVersion && length <= sizeof(PartsSave::OldLost) && length % (2 * sizeof(float)) == 0) {
+					PartsSave::OldLost lost{};  // shorter if there are more parts by now: those are whole
 					if (a_intfc->ReadRecordData(&lost, length) == length) {
-						for (std::size_t i = 0; i < lost.size(); ++i) {
-							for (std::size_t k = 0; k < 2; ++k) {
-								BikeWear::lost[i][k] = BikeWear::Wears(i) && std::isfinite(lost[i][k]) ? std::clamp(lost[i][k], 0.0f, 100.0f) : 0.0f;
-							}
-						}
-						REX::INFO("co-save: condition read ({})", BikeWear::Conditions());
+						lostBefore = lost;
+					}
+				} else if (type == kRecordParts && version == kRecordPartsVersion && length <= sizeof(PartsSave::Parts) && length % sizeof(PartsSave::Part) == 0) {
+					PartsSave::Parts parts{};  // build 222; shorter if there are more parts by now: those are as they were found
+					if (a_intfc->ReadRecordData(&parts, length) == length) {
+						PartsSave::Restore(parts);
+						models = true;
 					}
 				} else if (type == kRecordTape && version == kRecordTapeVersion && length == sizeof(std::uint32_t)) {
 					std::uint32_t tape = 0;
@@ -4262,6 +4314,18 @@ namespace Driver
 						REX::INFO("co-save: headlight read ({} fitted, built {:03X}{}, switched {})", Headlight::kKinds[lamp.fitted].name, Headlight::built.load(),
 							gone ? std::format("; dropped {:03X}, types this build doesn't have", gone) : "", lamp.on ? "on" : "off");
 					}
+				} else if (type == kRecordDistance && version == kRecordDistanceVersion && length == sizeof(Distance::Saved)) {
+					Distance::Saved distance{};
+					if (a_intfc->ReadRecordData(&distance, sizeof(distance)) == sizeof(distance)) {
+						Distance::Restore(distance);
+						REX::INFO("co-save: distance read ({:.2f} miles, perks {:X})", Distance::Miles(), Distance::had.load());
+					}
+				} else if (type == kRecordFenders && version == kRecordFendersVersion && length == sizeof(std::uint32_t)) {
+					std::uint32_t fenders = 0;
+					if (a_intfc->ReadRecordData(&fenders, sizeof(fenders)) == sizeof(fenders)) {
+						Fenders::Restore(fenders);
+						REX::INFO("co-save: fenders read ({})", Fenders::kNames[Fenders::fitted]);
+					}
 				} else if (type == kRecordBags && version == kRecordBagsVersion && length == sizeof(Bags::Saved)) {
 					Bags::Saved bags{};
 					if (a_intfc->ReadRecordData(&bags, sizeof(bags)) == sizeof(bags)) {
@@ -4278,6 +4342,11 @@ namespace Driver
 					REX::WARN("co-save: skipping unknown record {:08X} v{} ({} bytes)", type, version, length);
 				}
 			}
+			if (!models) {
+				PartsSave::FromOld(BikeLook::fitted, builtBefore, lostBefore);
+			}
+			PartsSave::Agree();
+			REX::INFO("co-save: models {} ({}); condition: {}", models ? "read" : "made from a save of a build before 222", BikeMesh::Strengths(), BikeWear::Conditions());
 		}
 
 		void OnRevert(const F4SE::SerializationInterface*)
@@ -4296,6 +4365,7 @@ namespace Driver
 			s.smoke = {};
 			s.water = {};
 			s.lost = {};  // build 145
+			s.heat = {};  // build 232: cold
 			Tips::teller = {};  // build 154: none had yet
 			s.bodyMotion = {};
 			s.noCollisionRef = 0;
@@ -4308,9 +4378,7 @@ namespace Driver
 			BikeLook::fitted = BikeLook::Look{};  // old all over, unless the save that is loading says otherwise
 			BikeLook::shown = BikeLook::Look{};
 			BikeLook::built = 0;
-			for (auto& part : BikeWear::lost) {
-				part[0] = part[1] = 0.0f;  // whole: a new game, or a save from before build 55
-			}
+			PartsSave::Reset();  // as they were found and whole: a new game, or a save from before build 55
 			BikeWear::renewed = 0;
 			Gunfire::Watch({}, false);
 			Gunfire::Take();
@@ -4323,6 +4391,8 @@ namespace Driver
 			TailOff();
 			s.lamp = {};
 			Headlight::Reset();  // the Headlamp, switched on: a new game, or a save from before build 76
+			Distance::Restore({});  // from zero: a new game, or a save from before build 225
+			Fenders::Restore(Fenders::kBoth);  // a new game, or a save from before build 224
 			Bags::Reset();  // none: a new game, or a save from before build 185
 			Flame::Reset();  // blue: a new game, or a save from before build 192
 			s.crate.reset();  // references from the previous game are gone
@@ -5878,12 +5948,15 @@ namespace Driver
 		// Starts the engine loop on the bike's model, at a_pitch and a_load (0 idling .. 1 flat out: the loudness). false: the sound
 		// record or the audio manager is missing (no engine sound for the session). Build 115: also used when the bike is re-made
 		// under a running engine, at the pitch and loudness the old one had; a_why is added to the log line.
-		bool StartEngineSound(RE::NiAVObject* a_bike3D, float a_pitch, float a_load, const std::string& a_why)
+		// Build 230: a_starts: the engine starts, not only its sound: the same loop with Arli's engine start in front of it (MC_EngineStartLPM; one file, so the
+		// two can't come apart). Without that record, or with a sound of the player's own in the ini, only the loop, as up to build 229.
+		bool StartEngineSound(RE::NiAVObject* a_bike3D, float a_pitch, float a_load, const std::string& a_why, bool a_starts)
 		{
 			auto&       s = S();
 			const auto& cfg = Cfg();
 			const auto  dh = RE::TESDataHandler::GetSingleton();
-			const auto  form = dh ? dh->LookupForm<RE::BGSSoundDescriptorForm>(cfg.soundFormID, cfg.soundPlugin) : nullptr;
+			const auto  start = dh && a_starts && cfg.soundFormID == Settings{}.soundFormID ? dh->LookupForm<RE::BGSSoundDescriptorForm>(0x846, cfg.soundPlugin) : nullptr;
+			const auto  form = start ? start : dh ? dh->LookupForm<RE::BGSSoundDescriptorForm>(cfg.soundFormID, cfg.soundPlugin) : nullptr;
 			const auto  am = RE::BSAudioManager::GetSingleton();
 			if (!form || !am) {
 				s.sndFailed = true;
@@ -5923,7 +5996,7 @@ namespace Driver
 			UpdateTyreSound(a_dt, bike3D);
 			UpdateWaterSound(a_dt, bike3D);
 			const bool engineOn = s.riding && EngineRunning();
-			if (engineOn && !s.sndActive && !s.sndFailed && !StartEngineSound(bike3D, cfg.soundPitchIdle, 0.0f, {})) {
+			if (engineOn && !s.sndActive && !s.sndFailed && !StartEngineSound(bike3D, cfg.soundPitchIdle, 0.0f, " (the engine starts)", true)) {
 				return;
 			}
 			if (!s.sndActive) {
@@ -5956,7 +6029,7 @@ namespace Driver
 				REX::INFO("engine sound: the bike's model changed under it (the bike re-made); the old sound (id {}): the audio manager {}, playing {} ({}); {}",
 					oldID, valid ? "still knows it" : "no longer knows it", playing ? "yes" : "no", assumes ? "the handle's own answer" : "the audio manager's answer",
 					engineOn ? "stopped, a new one started on the new bike" : "it was spinning down: stopped");
-				if (!engineOn || !StartEngineSound(bike3D, pitch, load, std::format(" (on the re-made bike, at pitch {:.2f} and loudness {:.2f})", pitch, load))) {
+				if (!engineOn || !StartEngineSound(bike3D, pitch, load, std::format(" (on the re-made bike, at pitch {:.2f} and loudness {:.2f})", pitch, load), false)) {
 					return;
 				}
 			}
@@ -6425,6 +6498,74 @@ namespace Driver
 					h.SetFrequencyVariance(a_pitchVariance);
 				}
 				h.Play();
+			}
+		}
+
+		// Build 232: the hot engine ticks as it cools (EngineHeat.h: how hot, and when a tick falls). Also while the bike is parked, or she sits on it with the
+		// engine off; each tick is a short sound of its own, so there is nothing to stop. Heard close by only; farther off none is played.
+		void UpdateTicking(RE::TESObjectREFR* a_ref, float a_dt, double a_now)
+		{
+			auto&       s = S();
+			auto&       h = s.heat;
+			const auto& cfg = Cfg();
+			const float days = DaysPassed();
+			EngineHeat::Now in;
+			in.runs = s.riding && EngineRunning();
+			in.work = EngineHeat::Work(s.lastThrottle, s.vehicle.SpeedMS() * 3.6f);
+			in.hoursPassed = h.days >= 0.0f ? std::max(days - h.days, 0.0f) * 24.0f : 0.0f;
+			h.days = days;
+			if (in.runs) {
+				if (h.told && h.engine.Ticks()) {
+					REX::INFO("ticking: the engine starts again after {:.0f} s, {} ticks, {} of them played (she was near)", h.engine.off, h.ticks, h.heard);
+				}
+				h.ran += a_dt;
+				h.told = false;
+				h.inWater = false;
+				h.lookAt = 0.0;
+			} else if (!h.told) {
+				h.told = true;
+				h.ticks = h.heard = 0;
+				REX::INFO("ticking: the engine went off after {:.0f} s, {:.0f} % hot: {}", h.ran, 100.0f * h.engine.heat,
+					h.engine.Ticks() ? std::format("ticks as it cools, {:.1f} a second at first", EngineHeat::Rate(h.engine.heat)) : "not hot enough to tick");
+				h.ran = 0.0f;
+			}
+			const bool ticked = h.engine.Ticks();
+			if (!in.runs && ticked && a_now >= h.lookAt) {
+				h.lookAt = a_now + 0.5;
+				h.inWater = BikeDepth() > cfg.waterEngineFromM;
+			}
+			in.inWater = h.inWater;
+			const bool tick = h.engine.Step(in, a_dt, [] {
+				static std::mt19937 dice{ std::random_device{}() };
+				return std::uniform_real_distribution<float>(0.0f, 1.0f)(dice);
+			});
+			if (!in.runs && ticked && !h.engine.Ticks()) {
+				REX::INFO("ticking: over after {:.0f} s, {} ticks, {} of them played (she was near){}", h.engine.off, h.ticks, h.heard, h.inWater ? "; it stands in water" : "");
+			}
+			if (!tick) {
+				return;
+			}
+			++h.ticks;
+			constexpr float kNear = 850.0f;  // units; the sound is gone at 800
+			constexpr int   kDown = 800;     // how much it is turned down, hundredths of a dB
+			const auto      bike3D = a_ref->Get3D();
+			const auto      player = Player();
+			if (!cfg.soundEnabled || h.failed || !bike3D || !player || s.vehicle.SpeedMS() > 1.0f || player->GetPosition().GetDistance(a_ref->GetPosition()) > kNear) {
+				return;
+			}
+			const auto dh = RE::TESDataHandler::GetSingleton();
+			const auto form = dh ? dh->LookupForm<RE::BGSSoundDescriptorForm>(0x847, cfg.soundPlugin) : nullptr;
+			const auto am = RE::BSAudioManager::GetSingleton();
+			if (!form || !am) {
+				h.failed = true;
+				REX::WARN("ticking: sound 000847 in {} not found (or no audio manager); the engine doesn't tick", cfg.soundPlugin);
+				return;
+			}
+			RE::BSSoundHandle sound;
+			if (am->GetSoundHandle(sound, static_cast<RE::BSISoundDescriptor*>(form), 0.0f, static_cast<std::uint32_t>(cfg.soundFlags))) {
+				sound.SetObjectToFollow(bike3D);
+				sound.SetStaticAttenuation(static_cast<std::uint16_t>(kDown));
+				h.heard += sound.Play();
 			}
 		}
 
@@ -7225,6 +7366,8 @@ namespace Driver
 		}
 
 		// Build 55: what this frame did to the parts. Blows count with or without her on it; being put somewhere is none (Vehicle.cpp).
+		constexpr std::uint32_t kPerkSound = 0x00214B80;  // UIPerkMenuChoosePerkFirstRank: what the perk chart plays as a perk is taken
+
 		void UpdateWear(float a_dt)
 		{
 			auto&        s = S();
@@ -7250,6 +7393,13 @@ namespace Driver
 					s.shake.shaker.Crashing(blow.speed);  // build 198
 				} else {
 					s.shake.shaker.Landed(blow.speed);
+					if (auto& k = s.core; s.riding && k.present && Mods::Works(Mods::kKineticDynamo)) {  // build 227
+						const float was = k.charge;
+						k.charge = std::min(was + Mods::Landed(blow.speed), std::max(was, 100.0f));
+						if (k.charge > was) {
+							REX::INFO("kinetic dynamo: {:.0f} km/h down, the core from {:.2f} to {:.2f} %", blow.speed * 3.6f, was, k.charge);
+						}
+					}
 				}
 				if (const auto sound = BikeWear::LandingSound(blow); sound && cfg.soundEnabled) {
 					PlayOneShot(sound);
@@ -7273,8 +7423,16 @@ namespace Driver
 			} else {
 				s.crashHeard = false;
 			}
+			if (s.riding && s.vehicle.WheelsInContact() > 0) {  // build 225
+				if (const auto perk = Distance::Ride(s.vehicle.SpeedMS(), a_dt); perk != Distance::kPerks) {
+					const auto& kind = Distance::kKinds[perk];
+					RE::SendHUDMessage::ShowHUDMessage(kind.note, nullptr, false, false);
+					PlayOneShot(kPerkSound);
+					REX::INFO("ride perks: {} after {:.1f} miles", kind.name, Distance::Miles());
+				}
+			}
 			if (s.riding && s.vehicle.WheelsInContact() > 0 && Holotape::Damage()) {
-				const float life = BikeLook::fitted.load()[BikeLook::kWheels].finish ? cfg.wheelsPreWarKm : cfg.wheelsOldKm;
+				const float life = (BikeWear::PreWar(BikeLook::kWheels) ? cfg.wheelsPreWarKm : cfg.wheelsOldKm) * Distance::WheelLife();
 				// build 216: by the rubber left on the ground, not only by the distance (TyreWear.h)
 				const TyreWear::Tyres tyres{ s.vehicle.SpeedMS(), s.vehicle.WheelSpin(), s.vehicle.RearLocked(), s.vehicle.SideSlide() };
 				BikeWear::Take(BikeLook::kWheels, TyreWear::Worn(tyres, a_dt, life));
@@ -7366,6 +7524,75 @@ namespace Driver
 			}
 		}
 
+		// Build 226: a chem she carries is used the way the game's own Medic Pump uses a Stimpak: its script's EquipItem (10F8590), which puts the step for it (0x85,
+		// CA8240) into the game's queue (C4CEC0, ID 2229317). So the chem does all it does from the Pip-Boy. The last of the two switches leaves out
+		// the game's own line "... was equipped"; a chem's sound comes either way (CAD0A0).
+		constexpr std::uint32_t kJet = 0x000366C5, kStimpak = 0x00023736;
+
+		std::uint32_t CountOf(std::uint32_t a_chem)
+		{
+			const auto form = RE::TESForm::GetFormByID(a_chem);
+			const auto item = form ? form->As<RE::TESBoundObject>() : nullptr;
+			return item && Player() ? Player()->GetInventoryObjectCount(item) : 0;
+		}
+
+		void UseChem(std::uint32_t a_chem, const char* a_says)
+		{
+			const auto pc = Player();
+			const auto queue = RE::TaskQueueInterface::GetSingleton();
+			const auto form = RE::TESForm::GetFormByID(a_chem);
+			const auto item = form ? form->As<RE::TESBoundObject>() : nullptr;
+			const auto count = CountOf(a_chem);
+			if (!pc || !queue || !item || count == 0) {
+				REX::WARN("injector: {:08X} not used ({})", a_chem, !pc ? "no player" : !queue ? "no task queue" : !item ? "no such item" : "none left");
+				return;
+			}
+			const RE::ObjectRefHandle who = pc->GetHandle();
+			using use_t = void (*)(RE::TaskQueueInterface*, const RE::ObjectRefHandle&, RE::TESBoundObject*, bool, bool);
+			static REL::Relocation<use_t> use{ REL::ID(2229317) };
+			use(queue, who, item, false, true);
+			REX::INFO("injector: one of {} {:08X} used (the game's own step for it, queued)", count, a_chem);
+			RE::SendHUDMessage::ShowHUDMessage(std::format("{} ({} left)", a_says, count - 1).c_str(), nullptr, false, false);
+		}
+
+		// Build 226: the injector in the handlebar's grips (Injector.h, Mods.h)
+		void UpdateInjector(float a_dt)
+		{
+			auto&      s = S();
+			const auto pc = Player();
+			const auto av = RE::ActorValue::GetSingleton();
+			if (!s.riding || !pc || !av || !av->health || pc->IsDead(false)) {
+				return;
+			}
+			const float health = pc->GetActorValue(*av->health), whole = pc->GetPermanentActorValue(*av->health);
+			const bool  heavy = s.injector.Step(health, whole, a_dt);
+			if (Mods::Works(Mods::kMedicPump) && s.pump.Step(health, whole, s.injector.lost, a_dt)) {  // build 227
+				const auto count = CountOf(kStimpak);
+				REX::INFO("medic pump: {:.0f} of {:.0f} health left, {:.0f} lost within 3 s; she has {} Stimpaks", health, whole, s.injector.lost, count);
+				if (count > 0) {
+					UseChem(kStimpak, "Medic Pump used a Stimpak");
+				} else {
+					s.pump.Empty();
+					RE::SendHUDMessage::ShowHUDMessage("The Medic Pump is out of Stimpaks", nullptr, false, false);
+				}
+			}
+			if (!heavy) {
+				return;
+			}
+			if (!Mods::Works(Mods::kJetInjector)) {
+				REX::INFO("injector: {:.0f} of {:.0f} health lost within 3 s, {:.0f} left; {}", s.injector.lost, whole, health,
+					Mods::On(BikeLook::kFork) == Mods::kJetInjector ? "the fork is broken, so it does nothing" : "none on the bike");
+				return;
+			}
+			const auto count = CountOf(kJet);
+			REX::INFO("injector: {:.0f} of {:.0f} health lost within 3 s, {:.0f} left; she has {} Jet", s.injector.lost, whole, health, count);
+			if (count > 0) {
+				UseChem(kJet, "Jet Injector used a Jet");
+			} else {
+				RE::SendHUDMessage::ShowHUDMessage("The Jet Injector is out of Jet", nullptr, false, false);
+			}
+		}
+
 		// Build 66: what shots and explosions do to the bike (Gunfire.h notices them, BikeWear.h has the rules). A bullet's line is
 		// followed through the bike's own parts; what counts is the first one on it, the one that is seen there.
 		void UpdateHits(RE::TESObjectREFR* a_bike)
@@ -7391,7 +7618,7 @@ namespace Driver
 					// one that hits her is taken by the part nearest to it; everything else is on the line of the bullet
 					parts = hit.kind == Hit::kOnHer || FromNi(hit.way).Length() < 1e-3f ? BikeShape::Around(at) : BikeShape::Along(at, way);
 				}
-				const auto takes = blast ? BikeWear::Blast(hit.damage) : BikeWear::Shot(hit.damage, parts);
+				const auto takes = blast ? BikeWear::Blast(hit.damage, Mods::BlastShare()) : BikeWear::Shot(hit.damage, parts);
 				for (std::size_t i = 0; i < takes.size(); ++i) {
 					BikeWear::Take(i, takes[i]);
 				}
@@ -7603,7 +7830,7 @@ namespace Driver
 			auto& s = S();
 			auto& t = s.tail;
 			const bool pressed = t.brake.Update(a_power ? (s.lastHandBrake ? 1.0f : s.lastBrake) : 0.0f);
-			if (!a_power || !t.found) {
+			if (!a_power || !t.found || !Fenders::On(Fenders::shown, Fenders::kRear)) {  // build 224: it sits on the rear fender
 				TailOff();
 				return;
 			}
@@ -8048,6 +8275,7 @@ namespace Driver
 			engine.kmh = s.vehicle.SpeedMS() * 3.6f;
 			engine.burnout = s.vehicle.Burnout();
 			engine.pop = n.pop;
+			engine.muffled = Mods::Works(Mods::kMuffledExhaust);  // build 227
 			n.pop = false;
 			const int  strength = n.maker.Step(engine, a_dt);
 			const auto her = Player();
@@ -8069,7 +8297,7 @@ namespace Driver
 				REX::INFO("engine noise: enemies hear it now, {} to begin with", strength);
 			}
 			n.last = strength;
-			++n.made[strength == EngineNoise::kIdling ? 0 : strength == EngineNoise::kRiding ? 1 : 2];
+			++n.made[strength == EngineNoise::kIdling || strength == EngineNoise::kMuffledIdling ? 0 : strength == EngineNoise::kRiding || strength == EngineNoise::kMuffledRiding ? 1 : 2];
 		}
 
 		// Build 198: the shakes of this frame (Rumble.h) given to the game's own rumble manager, for every kind of rumble in the game: 166DAB0 puts one on its list (a
@@ -8205,7 +8433,17 @@ namespace Driver
 				{ "MC_BodyEngine", kEngine }, { "MC_BodyFrame", kFrame },
 				{ "MC_ForkShape", kFork }, { "MC_ForkLowerShape", kFork },
 				{ "MC_FrontWheelShape", kWheels }, { "MC_RearWheelShape", kWheels },
+				{ "MC_RearFender", kPanels }, { "MC_FrontLampMount", kFork }, { "MC_AxleEnds", kWheels },  // build 224 (tools\nifsplit\add_fenders.py)
 			};
+			// build 224: what is seen with the rear or the front fender on, and what without it (hidden in the mesh)
+			struct WithFender
+			{
+				const char*    name;
+				Fenders::Which which;
+				bool           with;
+			};
+			constexpr WithFender kFenderShapes[]{ { "MC_RearFender", Fenders::kRear, true }, { "MC_AxleEnds", Fenders::kRear, false }, { "MC_ForkLowerPanels", Fenders::kFront, true },
+				{ "MC_ForkLowerTrim", Fenders::kFront, true }, { "MC_FrontLampMount", Fenders::kFront, true } };
 			// build 150: the thin pieces on tank and tail for a paint's lettering, one shape, hidden in the mesh (tools\nifsplit\add_decals.py)
 			constexpr const char* kLetteringShape = "MC_BodyDecals";
 			// build 185: the saddlebags' shapes, hidden in the mesh too (tools\nifsplit\add_bags.py), and their places in Files
@@ -8218,14 +8456,15 @@ namespace Driver
 				Files      out{};
 				const bool weathered = Holotape::Weathered();
 				for (std::size_t i = 0; i < kParts; ++i) {
-					out[i] = BikeWear::Wrecked(i, a_look) ? kWreckFile : FileOf(i, a_look[i], weathered);
+					out[i] = BikeWear::Wrecked(i, shownModels) ? kWreckFile : FileOf(i, a_look[i], weathered);
 				}
-				out[kLettering] = BikeWear::Wrecked(kPanels, a_look) ? nullptr : LetteringOf(a_look[kPanels], weathered);  // build 150
+				out[kLettering] = BikeWear::Wrecked(kPanels, shownModels) ? nullptr : LetteringOf(a_look[kPanels], weathered);  // build 150
 				// build 185: the saddlebags look the same clean or weathered, and so does the steel that holds them (build 186)
 				const auto& bags = Bags::kPairs[Bags::shown];
 				out[kBagsBody] = bags.body;
 				out[kBagsStraps] = bags.straps;
 				out[kBagsSteel] = bags.body ? Bags::kHolder : nullptr;
+				out[kFenders] = Fenders::kNames[Fenders::shown];  // build 224
 				return out;
 			}
 
@@ -8235,6 +8474,27 @@ namespace Driver
 				std::string out;
 				for (std::size_t i = 0; i < a_look.size(); ++i) {
 					out += std::format("{}{}/{}", i ? " " : "", FinishesOf(i)[a_look[i].finish].name, a_look[i].shine);
+				}
+				return out;
+			}
+
+			// "panels B of AB, engine A of A, ...", for the log (build 222)
+			std::string Strengths()
+			{
+				std::string out;
+				const auto  now = models.load();
+				for (std::size_t i = 0; i < kParts; ++i) {
+					if (HasModels(i)) {
+						out += std::format("{}{} {} of ", out.empty() ? "" : ", ", BikeWear::kNames[i], kModelNames[now[i]]);
+						for (std::size_t m = 0; m < kModels; ++m) {
+							out += Owned(i, m) ? kModelNames[m] : "";
+						}
+						for (std::uint8_t m = 1; m < Mods::kMods; ++m) {  // build 227
+							if (Mods::kKinds[m].part == i && Mods::Hers(m)) {
+								out += std::format(" {}{}", Mods::On(i) == m ? "with " : "has ", Mods::kKinds[m].name);
+							}
+						}
+					}
 				}
 				return out;
 			}
@@ -8373,7 +8633,15 @@ namespace Driver
 				const double start = Platform::NowSeconds();
 				int          done = 0, problems = 0;
 				int          thirdHad = 0, thirdNotLighting = 0;  // build 88
-				std::string  wears;
+				std::string  wears, waits;
+				double       last = start;
+				const auto   slow = [&](const char* a_name) {  // for the log: which shape took long, its pictures weren't in memory (once 2.3 s, TEST.md build 220 Test 1)
+					const double now = Platform::NowSeconds();
+					if (now - last >= 0.005) {
+						waits += std::format(" {} {:.0f}", a_name, (now - last) * 1000.0);
+					}
+					last = now;
+				};
 				for (const auto& [name, part] : kShapes) {
 					const auto file = a_files[part];
 					if (file == a_before[part]) {
@@ -8385,6 +8653,7 @@ namespace Driver
 						++problems;
 						REX::WARN("bike look: no shape {} in the mesh (old mesh?)", name);
 					} else if (int third = 0; PutOn(geometry, file, &third)) {
+						slow(name);
 						++done;
 						thirdHad += third == 1;
 						thirdNotLighting += third < 0;
@@ -8396,11 +8665,26 @@ namespace Driver
 				}
 				if (a_files[kLettering] != a_before[kLettering]) {
 					wears += std::format(" lettering: {}", ShowOrHide(a_root, kLetteringShape, a_files[kLettering], problems));
+					slow(kLetteringShape);
 				}
 				for (const auto& [name, place] : kBagShapes) {  // build 185
 					if (a_files[place] != a_before[place]) {
 						wears += std::format(" {}: {}", name, ShowOrHide(a_root, name, a_files[place], problems));
+						slow(name);
 					}
+				}
+				if (a_files[kFenders] != a_before[kFenders]) {  // build 224: the game's own switch for showing a shape, once per change
+					const auto on = Fenders::shown.load();
+					for (const auto& [name, which, with] : kFenderShapes) {
+						const auto shape = a_root->GetObjectByName(RE::BSFixedString(name));
+						if (shape) {
+							shape->SetAppCulled(Fenders::On(on, which) != with);
+						} else {
+							++problems;
+							REX::WARN("bike look: no shape {} in the mesh (old mesh?)", name);
+						}
+					}
+					wears += std::format(" fenders: {}", a_files[kFenders]);
 				}
 				std::string wrecked;
 				for (std::size_t i = 0; i < kParts; ++i) {
@@ -8410,6 +8694,9 @@ namespace Driver
 				}
 				REX::INFO("bike look: {}, {}, wrecked:{}: {} shapes changed{}, {} problems, {:.1f} ms;{}", Name(a_look), Holotape::Weathered() ? "weathered" : "clean", wrecked.empty() ? " nothing" : wrecked, done,
 					a_before[kLettering] == kNotKnown ? " (all of them: this model's first look)" : "", problems, (Platform::NowSeconds() - start) * 1000.0, wears);
+				if (!waits.empty()) {
+					REX::INFO("bike look: ms for each shape that took 5 or more:{}", waits);
+				}
 				if (done > 0) {
 					REX::INFO("bike look: the sun's third shadow band had commands on {} of the {} changed shapes, thrown away{}", thirdHad, done,
 						thirdNotLighting ? std::format("; {} not lighting shapes, left alone", thirdNotLighting) : std::string{});
@@ -11992,6 +12279,12 @@ namespace Driver
 			const bool core = line == ModifyMenu::kCoreLine;
 			if (core) {
 				add("MC_CoreShape");
+			} else if (line == ModifyMenu::kFendersLine) {  // build 224: those that are on
+				for (const auto& [name, which, with] : BikeMesh::kFenderShapes) {
+					if (with) {
+						add(name);
+					}
+				}
 			} else if (line == ModifyMenu::kBagsLine) {  // build 185: nothing while there are none, they are hidden then
 				for (const auto& [name, place] : BikeMesh::kBagShapes) {
 					add(name);
@@ -12031,6 +12324,9 @@ namespace Driver
 				if (parts & (1u << BikeLook::kEngine)) {
 					s.engineWater = {};  // build 142: no water in it any more either
 				}
+			}
+			if (bike && Fenders::loose.exchange(false)) {  // build 224: a fender came off, and what hit it with it
+				BulletHoles::Remove(bike->Get3D(), 0);
 			}
 			if (open != s.modifyOpen) {
 				s.modifyOpen = open;
@@ -12213,6 +12509,7 @@ namespace Driver
 		InstallPassengerHook();     // build 158
 		Saddlebags::Install();      // build 184
 		MapMarker::Install(&Bike);   // build 110
+		RidePerks::Install();        // build 225
 		Quest::Install();            // build 161
 		HotRodder::Install();        // build 214
 
@@ -12259,6 +12556,7 @@ namespace Driver
 			StopWaterSound(0, a_why);
 			s.waterSound.hearing = {};
 			s.engineWater = {};
+			s.heat = {};  // build 232: cold
 			s.tyre.air = 0.0f;
 			s.pose = {};
 			s.stand = {};  // build 160

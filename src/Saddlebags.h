@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Mods.h"
+
 // Build 184: the saddlebags' storage. A container of our own (ESP record 835) stands in our hidden cell (its reference is 836, always there, never
 // emptied by the game) and is opened from the bike with the game's own container menu, as the game does with its settlement traders' chests. What is
 // in it is saved by the game like the contents of any container; nothing of it is in our co-save.
@@ -8,7 +10,8 @@
 // they open and close with the game's own duffle bag sounds.
 namespace Saddlebags
 {
-	inline constexpr float kHolds = 50.0f;  // what both together hold, in weight (Arli, 2026-12-25; 100 up to build 205: more than that stays in, nothing more fits)
+	// what both together hold, in weight: 50 (Arli, 2026-12-25; 100 up to build 205), 75 with Calibrated Shocks (build 227); more than that stays in, nothing more fits
+	inline float Holds() { return Mods::BagsHold(); }
 
 	// at the plugin's start: the hooks for the weight limit
 	void Install();
@@ -30,7 +33,7 @@ namespace Saddlebags
 
 	// a weight as the game shows hers on the transfer screen (A56470): the whole number under it; and "37/50"
 	constexpr int Shown(float a_weight) { return static_cast<int>(a_weight); }
-	inline std::string OfAll(int a_shown) { return std::format("{}/{}", a_shown, Shown(kHolds)); }
+	inline std::string OfAll(int a_shown) { return std::format("{}/{}", a_shown, Shown(Holds())); }
 
 	// once the game's data is loaded: hears the container menu close, for the sound
 	void Listen();

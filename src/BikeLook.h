@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Perks.h"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -31,8 +33,9 @@ namespace BikeLook
 	inline constexpr const char* kOldFile = "Materials\\Vehicles\\Motorcycle\\Motorcycle_Dirty.BGSM";
 	inline constexpr const char* kWreckFile = "Materials\\Roadworthy\\MC_Wreck.BGSM";  // any broken part (build 70), made by tools\paint\8b_wrecked_files.py
 
+	// (build 222: the old look is called Original; it may be a strong part's too)
 	inline constexpr Finish kPanelFinishes[]{
-		{ "Old", {}, { kOldFile, kOldFile }, { kOldFile, kOldFile } },
+		{ "Original", {}, { kOldFile, kOldFile }, { kOldFile, kOldFile } },
 		{ "Red", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_Red.BGSM", "Materials\\Roadworthy\\MC_Paint_Red.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_Red.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_Red.BGSM" } },
 		{ "Mustard", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_Orange.BGSM", "Materials\\Roadworthy\\MC_Paint_Orange.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_Orange.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_Orange.BGSM" } },  // taken out in build 149, see Instead
 		{ "Green", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_Green.BGSM", "Materials\\Roadworthy\\MC_Paint_Green.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_Green.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_Green.BGSM" } },
@@ -64,10 +67,14 @@ namespace BikeLook
 		{ "Classic Flames", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_ClassicFlames.BGSM", "Materials\\Roadworthy\\MC_Paint_ClassicFlames.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_ClassicFlames.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_ClassicFlames.BGSM" } },
 		{ "Hot Rod Shark", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_HotRodShark.BGSM", "Materials\\Roadworthy\\MC_Paint_HotRodShark.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_HotRodShark.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_HotRodShark.BGSM" } },
 		{ "Hot Rod Pink", { "Waxed", "Satin" }, { "Materials\\Roadworthy\\MC_Waxed_HotRodPink.BGSM", "Materials\\Roadworthy\\MC_Paint_HotRodPink.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Waxed_HotRodPink.BGSM", "Materials\\Roadworthy\\MC_Worn_Paint_HotRodPink.BGSM" } },
+		// build 223 (Arli: "a couple of basic colors to the original old body"): the bike as it was found, had it been black or blue; made by tools\paint\14 and 15. As the
+		// original it's old either way, and has no shine
+		{ "Original Black", {}, { "Materials\\Roadworthy\\MC_Old_Black.BGSM", "Materials\\Roadworthy\\MC_Old_Black.BGSM" }, { "Materials\\Roadworthy\\MC_Old_Black.BGSM", "Materials\\Roadworthy\\MC_Old_Black.BGSM" } },
+		{ "Original Blue", {}, { "Materials\\Roadworthy\\MC_Old_Blue.BGSM", "Materials\\Roadworthy\\MC_Old_Blue.BGSM" }, { "Materials\\Roadworthy\\MC_Old_Blue.BGSM", "Materials\\Roadworthy\\MC_Old_Blue.BGSM" } },
 	};
 
 	inline constexpr Finish kMetalFinishes[]{
-		{ "Old", {}, { kOldFile, kOldFile }, { kOldFile, kOldFile } },
+		{ "Original", {}, { kOldFile, kOldFile }, { kOldFile, kOldFile } },
 		{ "Pre-War", { "Chrome", "Polished" }, { "Materials\\Roadworthy\\MC_Chrome.BGSM", "Materials\\Roadworthy\\MC_Polished.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Chrome.BGSM", "Materials\\Roadworthy\\MC_Worn_Polished.BGSM" } },
 		// build 148: plating over the pre-war part; the files are the panels' too
 		{ "Gold", { "Mirror", "Soft" }, { "Materials\\Roadworthy\\MC_Gold_Mirror.BGSM", "Materials\\Roadworthy\\MC_Gold_Soft.BGSM" }, { "Materials\\Roadworthy\\MC_Worn_Gold_Mirror.BGSM", "Materials\\Roadworthy\\MC_Worn_Gold_Soft.BGSM" } },
@@ -81,7 +88,7 @@ namespace BikeLook
 
 	// Build 135: what the Modify screen offers, in its order: places in the lists above. A finish that is taken out keeps its place there, as the
 	// number is in saves; a bike that wears it gets another one instead when the save is loaded.
-	inline constexpr std::uint8_t kPanelsOffered[]{ 0, 1, 12, 3, 4, 13, 5, 14, 11, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
+	inline constexpr std::uint8_t kPanelsOffered[]{ 0, 24, 25, 1, 12, 3, 4, 13, 5, 14, 11, 9, 10, 15, 16, 17, 18, 19, 20, 21, 22, 23 };
 	inline constexpr std::uint8_t kMetalOffered[]{ 0, 1, 2, 3 };
 	inline constexpr std::uint8_t kGreen = 3, kOlive = 8;
 	inline constexpr std::uint8_t kMustard = 2, kMidnightBlue = 5, kPlum = 6, kCream = 7, kWhite = 11, kOrange = 12;  // build 149: mustard, plum and cream taken out
@@ -89,7 +96,7 @@ namespace BikeLook
 	// Build 201 (Arli's idea): the magazines that teach the power armor's Hot Rodder paints teach the motorcycle's too. Reading one sets a stage of the
 	// game's quest for all magazines, and that is all that is looked at (ModifyMenu.cpp ReadIssues): nothing of ours is saved for it, no record of the
 	// game's is changed, and the issues read before the mod was there count.
-	inline constexpr std::size_t kHotRodFlames = 20, kClassicFlames = 21, kHotRodShark = 22, kHotRodPink = 23;  // of the panels' finishes
+	inline constexpr std::size_t kHotRodFlames = 20, kClassicFlames = 21, kHotRodShark = 22, kHotRodPink = 23, kOldBlack = 24, kOldBlue = 25;  // of the panels' finishes
 	inline constexpr std::uint32_t kPerksQuest = 0x0004A09E;                                                    // in Fallout4.esm
 	struct Issue
 	{
@@ -199,24 +206,45 @@ namespace BikeLook
 	// the material file each part wears, and after the parts the lettering's (nothing = not shown)
 	inline constexpr std::size_t kLettering = kParts;  // a place in Files, not a part: it belongs to the panels
 	inline constexpr std::size_t kBagsBody = kParts + 1, kBagsStraps = kParts + 2, kBagsSteel = kParts + 3;  // build 185: the saddlebags' (Bags.h), as the lettering's
-	using Files = std::array<const char*, kParts + 4>;
+	inline constexpr std::size_t kFenders = kParts + 4;  // build 224: no file but which of them are on (Fenders::kNames)
+	using Files = std::array<const char*, kParts + 5>;
 	// Build 167: what a model of the bike wears before it was given its look: not known, so everything is put on once, the lettering's being hidden too.
 	// Up to build 166 a model seen for the first time after a load was taken for a new one, as the mesh is made (all old, no lettering). But a load of a
 	// save from the same place keeps the model it has, with what it wore: Nuka-Girl's lettering stayed on a black tank (Arli, build 166, Test 1).
 	inline constexpr const char* kNotKnown = "not known";
-	inline constexpr Files       kNothingKnown{ kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown };
+	inline constexpr Files       kNothingKnown{ kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown, kNotKnown };
 	static_assert(kNothingKnown.back() == kNotKnown);  // none left out
 
 	// The Modify screen runs on the game's helper threads, the bike's 3D is changed on the main thread.
 	inline std::atomic<Look> fitted{};  // what is on the bike; this is what gets saved
 	inline std::atomic<Look> shown{};   // what its 3D should wear: the same, or the choice being looked at in the Modify screen
 
+	// ------------------------------------------------------------------ how strong a part is (build 222, agreed with Arli, 2026-12-28)
+	// Up to build 221 look and strength were one choice: the old part, or a pre-war one that takes half of every blow. Now each part that wears has a
+	// Model, as power armor has, and any look goes with any strength: the original look on a strong part is what a player asked for ("rusted parts that
+	// actually perform as good as restored parts"). A = the part as it was found, B = what the pre-war parts were, C and D are new. The numbers are in
+	// saves (PartsSave.h): only ever add at the end. What a model takes is in BikeWear.h.
+	enum Model : std::uint8_t { kModelA, kModelB, kModelC, kModelD, kModels };
+	inline constexpr const char* kModelNames[kModels]{ "A", "B", "C", "D" };
+	inline constexpr const char* kModelTitles[kModels]{ "Salvaged", "Restored", "Reinforced", "Military Grade" };  // build 229, Arli: "How about both?" ("Pre-War" is a finish's name)
+	using Models = std::array<std::uint8_t, kParts>;
+	inline std::atomic<Models> models{};       // what is on the bike
+	inline std::atomic<Models> shownModels{};  // the same, or the one being looked at in the Modify screen (a broken one looks wrecked)
+
+	// the trim is only looks
+	constexpr bool HasModels(std::size_t a_part) { return a_part < kParts && a_part != kTrim; }
+
+	// the models that are hers, a bit for each, four for a part: they stay hers and can be put on and taken off for free. A always is.
+	inline std::atomic<std::uint32_t> owned{ 0 };
+	constexpr std::uint32_t           OwnedBit(std::size_t a_part, std::size_t a_model) { return 1u << (a_part * kModels + a_model); }
+	inline bool                       Owned(std::size_t a_part, std::size_t a_model) { return a_model == kModelA || owned & OwnedBit(a_part, a_model); }
+
 	// ------------------------------------------------------------------ what it costs (agreed with Arli, 2026-12-12)
 	// In the game's components, taken from the junk she carries. Build 76: four for the headlight (Headlight.h); build 148: gold; build 185: leather (Bags.h).
-	enum Component : std::size_t { kSteel, kAluminum, kGears, kScrews, kSprings, kRubber, kOil, kAdhesive, kCloth, kAcid, kCopper, kFiberOptics, kNuclear, kCircuitry, kGold, kLeather, kFertilizer, kComponents };
+	enum Component : std::size_t { kSteel, kAluminum, kGears, kScrews, kSprings, kRubber, kOil, kAdhesive, kCloth, kAcid, kCopper, kFiberOptics, kNuclear, kCircuitry, kGold, kLeather, kFertilizer, kAntiseptic, kFiberglass, kCeramic, kComponents };  // the last three: build 227
 	inline constexpr std::array<std::uint32_t, kComponents> kComponentForms{  // in Fallout4.esm
 		0x0001FABD, 0x0001FA91, 0x0001FAB0, 0x0003D294, 0x0001FABC, 0x0001FAB9, 0x0001FAB4, 0x0001FAA5, 0x001223C7, 0x0001FA8C,
-		0x0001FA9C, 0x0001FAA0, 0x0001FAB3, 0x0001FA9B, 0x0001FAA6, 0x0001FAAE, 0x0005A0C7
+		0x0001FA9C, 0x0001FAA0, 0x0001FAB3, 0x0001FA9B, 0x0001FAA6, 0x0001FAAE, 0x0005A0C7, 0x0001FA96, 0x0001FAA1, 0x0001FA9A
 	};
 	static_assert(kComponentForms.back() != 0);
 
@@ -237,20 +265,79 @@ namespace BikeLook
 	inline constexpr Need        kWheelsCost[]{ { kRubber, 10 }, { kSteel, 8 }, { kScrews, 4 } };
 	inline constexpr std::size_t kMostNeeds = 5;
 
+	// Build 222: what a model costs. B is the pre-war part of build 48 (for the panels twice their repair: up to 221 any paint made them pre-war, now paint
+	// is only paint), C and D as the power armor's grow: more aluminum and adhesive. Four things at most, two perks stand beside them.
+	inline constexpr Need kPanelsB[]{ { kSteel, 16 }, { kScrews, 6 }, { kAdhesive, 4 } };
+	inline constexpr Need kPanelsC[]{ { kAluminum, 10 }, { kScrews, 6 }, { kAdhesive, 5 } };
+	inline constexpr Need kPanelsD[]{ { kAluminum, 16 }, { kScrews, 8 }, { kAdhesive, 8 }, { kCircuitry, 2 } };
+	inline constexpr Need kEngineC[]{ { kAluminum, 12 }, { kGears, 8 }, { kScrews, 8 }, { kOil, 6 } };
+	inline constexpr Need kEngineD[]{ { kAluminum, 18 }, { kGears, 12 }, { kCircuitry, 4 }, { kNuclear, 4 } };
+	inline constexpr Need kFrameC[]{ { kSteel, 15 }, { kAluminum, 10 }, { kScrews, 8 }, { kAdhesive, 5 } };
+	inline constexpr Need kFrameD[]{ { kSteel, 20 }, { kAluminum, 18 }, { kScrews, 10 }, { kAdhesive, 8 } };
+	inline constexpr Need kForkC[]{ { kAluminum, 8 }, { kSprings, 6 }, { kRubber, 3 }, { kScrews, 4 } };
+	inline constexpr Need kForkD[]{ { kAluminum, 14 }, { kSprings, 8 }, { kRubber, 4 }, { kCircuitry, 2 } };
+	inline constexpr Need kWheelsC[]{ { kRubber, 12 }, { kAluminum, 8 }, { kScrews, 6 }, { kAdhesive, 4 } };
+	inline constexpr Need kWheelsD[]{ { kRubber, 16 }, { kAluminum, 14 }, { kScrews, 8 }, { kAdhesive, 8 } };
+
+	constexpr std::span<const Need> CostOf(std::size_t a_part, std::size_t a_model)
+	{
+		using S = std::span<const Need>;
+		constexpr S cost[kParts][kModels]{
+			{ {}, kPanelsB, kPanelsC, kPanelsD },
+			{},
+			{ {}, kEngineCost, kEngineC, kEngineD },
+			{ {}, kFrameCost, kFrameC, kFrameD },
+			{ {}, kForkCost, kForkC, kForkD },
+			{ {}, kWheelsCost, kWheelsC, kWheelsD },
+		};
+		return a_part < kParts && a_model < kModels ? cost[a_part][a_model] : S{};
+	}
+
+	// what a model costs now; nothing for one that is hers
+	inline std::span<const Need> ModelPrice(std::size_t a_part, std::size_t a_model) { return Owned(a_part, a_model) ? std::span<const Need>{} : CostOf(a_part, a_model); }
+
+	// and the perks it takes to build it, as the power armor's: none for B, Armorer 1 for its C, 3 for its E, always with Science! 1
+	constexpr std::span<const Perks::Which> ModelPerks(std::size_t a_model)
+	{
+		constexpr static Perks::Which c[]{ Perks::kArmorer1, Perks::kScience1 }, d[]{ Perks::kArmorer3, Perks::kScience1 };
+		return a_model == kModelC ? std::span<const Perks::Which>{ c } : a_model == kModelD ? std::span<const Perks::Which>{ d } : std::span<const Perks::Which>{};
+	}
+
 	// Build 148 (agreed with Arli, 2026-12-18): gold and black chrome on the other parts are plating over the pre-war part, so she needs that one
-	// first. Paid each time, like paint; back to the plain pre-war part is free, and nothing new is saved.
+	// first. Paid each time, like paint; back to the plain pre-war part is free, and nothing new is saved. Build 222: the part has to be a Model B or
+	// better; the part as it was found (A) only has its original look. The trim, which has no model, stays as it was.
 	inline constexpr std::size_t kPreWar = 1, kGoldPlating = 2, kBlackChromePlating = 3;  // of the metal's finishes
 	inline constexpr Need        kGoldPlatingCost[]{ { kGold, 3 }, { kAcid, 2 } };
 	inline constexpr Need        kBlackChromePlatingCost[]{ { kAluminum, 3 }, { kAcid, 2 } };
-	static_assert(std::size(kPanelFinishes) == kHotRodPink + 1 && std::size(kMetalFinishes) == kBlackChromePlating + 1);
+	static_assert(std::size(kPanelFinishes) == kOldBlue + 1 && std::size(kMetalFinishes) == kBlackChromePlating + 1);
 
-	// the pre-war parts that have been built, one bit per part: they stay hers and can be put on and taken off for free. Saved.
+	// the pre-war trim has been built: it stays hers and can be put on and taken off for free. Saved. Up to build 221 a bit for each part.
 	inline std::atomic<std::uint32_t> built{ 0 };
 
-	// build 148: the pre-war part is missing that this plating goes over
-	inline bool NeedsPreWar(std::size_t a_part, std::size_t a_finish) { return a_part != kPanels && a_finish > kPreWar && !(built & (1u << a_part)); }
+	// build 148: the pre-war part is missing that this plating goes over; build 222: or that this look is one of
+	inline bool NeedsPreWar(std::size_t a_part, std::size_t a_finish)
+	{
+		return a_part == kTrim ? a_finish > kPreWar && !(built & (1u << kTrim)) : a_part != kPanels && a_finish != 0 && models.load()[a_part] == kModelA;
+	}
 
-	// what putting this on the bike costs now; nothing = free: old, what is on already (the shine alone), a pre-war part once built
+	// puts a model on the bike; one that is as it was found has only its original look (paint stays on the panels)
+	inline void FitModel(std::size_t a_part, std::uint8_t a_model)
+	{
+		auto now = models.load();
+		now[a_part] = a_model;
+		owned |= OwnedBit(a_part, a_model);
+		models = now;
+		shownModels = now;
+		if (a_part != kPanels && a_model == kModelA) {
+			auto look = fitted.load();
+			look[a_part] = {};
+			fitted = look;
+			shown = look;
+		}
+	}
+
+	// what putting this look on the bike costs now; nothing = free: the original, what is on already (the shine alone), and the pre-war look, which comes with the
+	// model (the trim's: once built)
 	inline std::span<const Need> PriceOf(std::size_t a_part, std::size_t a_finish)
 	{
 		if (a_finish == 0 || fitted.load()[a_part].finish == a_finish) {
@@ -259,7 +346,7 @@ namespace BikeLook
 		if (a_part != kPanels && a_finish > kPreWar) {
 			return a_finish == kGoldPlating ? std::span<const Need>{ kGoldPlatingCost } : std::span<const Need>{ kBlackChromePlatingCost };
 		}
-		if (built & (1u << a_part)) {
+		if (a_part == kTrim && built & (1u << kTrim)) {
 			return {};
 		}
 		switch (a_part) {
@@ -269,14 +356,6 @@ namespace BikeLook
 			                                                               std::span<const Need>{ kPaintCost };
 		case kTrim:
 			return kTrimCost;
-		case kEngine:
-			return kEngineCost;
-		case kFrame:
-			return kFrameCost;
-		case kFork:
-			return kForkCost;
-		case kWheels:
-			return kWheelsCost;
 		default:
 			return {};
 		}

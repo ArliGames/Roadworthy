@@ -1,4 +1,6 @@
 #include "Holotape.h"
+
+#include "Distance.h"
 #include "Rumble.h"
 
 #include "Quest.h"
@@ -18,7 +20,8 @@ namespace Holotape
 		enum Form : std::uint32_t
 		{
 			kDamageValue = 0x80A,  // GLOB, 1 = on
-			kMenu = 0x80C,          // TERM
+			kMenu = 0x80C,          // TERM, its main page: since build 228 the distance, and three lines that open the settings, the guide and the recovery
+			kSettingsMenu = 0x844,  // TERM, build 228: the settings, up to 227 in the main one
 			kTape = 0x80D,          // NOTE
 			kRecoveryValue = 0x820,  // GLOB, build 133: the hours left until the next recovery, 0 = now; or kIndoors
 			kRecoveryMenu = 0x821,   // TERM
@@ -35,15 +38,15 @@ namespace Holotape
 			kRumbleValue = 0x83F,    // GLOB, build 198: how the controller shakes with the bike: 1 = normal, 2 = low (build 199), 0 = off
 			kEngineValue = 0x840,    // GLOB, build 210: 1 = the engine is louder
 			kOnOffMenu = 0x842,      // TERM, build 211: "Getting On and Off": the mounting animations and how she gets off
+			kEveryValue = 0x843,     // GLOB, build 225: the hours from one recovery to the next, for the menu's Info
 			kHadValue = 0x83E        // GLOB, build 194: 1 = she has been given the tape: its recipe (83D) is offered at the chemistry station
 		};
-		// the menu's lines; of 1 and 2, of 7 and 8, of 9 to 11, of 15 and 16, of 21 and 22, of 25 to 27 and of 28 and 29 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
+		// the settings' lines; of 1 and 2, of 7 and 8, of 9 to 11, of 15 and 16, of 21 and 22, of 25 to 27 and of 28 and 29 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
 		enum Line : std::uint16_t
 		{
 			kDamageIsOn = 1,
 			kDamageIsOff = 2,
-			kAbout = 5,        // only text
-			kOpenRecovery = 6,  // build 133: opens the recovery's menu, where only this line does anything; the others say why not, and how it works
+			// 5 was a text, builds 60 to 227: it's in the guide now. 6 opens the recovery's menu, from the main page
 			kLookIsClean = 7,       // build 137
 			kLookIsWeathered = 8,
 			kCoreIsNormal = 9,  // build 138, in the order they are gone through
@@ -188,8 +191,8 @@ namespace Holotape
 			RE::BSEventNotifyControl ProcessEvent(const LineRun& a_event, RE::BSTEventSource<LineRun>*) override
 			{
 				Quest::TerminalLine(a_event.menu, a_event.line);  // build 122: the mechanic's tape
-				const auto menu = Find<RE::BGSTerminal>(kMenu);
-				if (menu && a_event.menu == menu->GetFormID()) {
+				const auto settings = Find<RE::BGSTerminal>(kSettingsMenu);
+				if (settings && a_event.menu == settings->GetFormID()) {
 					switch (a_event.line) {
 					case kDamageIsOn:
 						state |= kDamageOff;
@@ -334,10 +337,10 @@ namespace Holotape
 	{
 		const float at = recoveredAt.load();
 		const float hours = (a_days - at) * 24.0f;
-		if (at < 0.0f || hours < 0.0f || hours >= static_cast<float>(kRecoveryHours)) {  // below 0: the game's days can't go back, so the count isn't one of this game
+		if (at < 0.0f || hours < 0.0f || hours >= static_cast<float>(Distance::RecoveryHours())) {  // below 0: the game's days can't go back, so the count isn't one of this game
 			return 0;
 		}
-		return std::clamp(static_cast<int>(std::ceil(static_cast<float>(kRecoveryHours) - hours)), 1, kRecoveryHours);
+		return std::clamp(static_cast<int>(std::ceil(static_cast<float>(Distance::RecoveryHours()) - hours)), 1, Distance::RecoveryHours());
 	}
 
 	void Tell(float a_days, bool a_indoors)
@@ -346,6 +349,20 @@ namespace Holotape
 		const float shown = left ? static_cast<float>(left) : a_indoors ? kIndoors : 0.0f;
 		if (const auto value = Find<RE::TESGlobal>(kRecoveryValue); value && value->value != shown) {
 			value->value = shown;
+		}
+		const float every = static_cast<float>(Distance::RecoveryHours());
+		if (const auto value = Find<RE::TESGlobal>(kEveryValue); value && value->value != every) {  // build 225
+			value->value = every;
+		}
+		// Build 228 (Arli): the distance on the main page, in tenths of a mile, never more than she has ridden. The game reads a menu's text from its record each time it draws the page (B0DF20,
+		// ID 2224620) and fills in numbers only for a running quest, so the text itself is ours to change: in memory only, a save keeps nothing of it. The empty line keeps it clear of the lines below.
+		static int told = -1;
+		const int  tenths = static_cast<int>(std::min(Distance::Miles() * 10.0, 9999999.0));
+		if (const auto menu = tenths != told ? Find<RE::BGSTerminal>(kMenu) : nullptr; menu && !menu->bodyTextItems.empty()) {
+			told = tenths;
+			static auto& before = *new RE::BGSLocalizedString;  // the last text stays whole, should another mod keep the game running while the page is being drawn
+			before = menu->bodyTextItems[0].itemText;
+			menu->bodyTextItems[0].itemText = std::format("Distance Traveled: {}.{} Miles\r\n ", tenths / 10, tenths % 10);
 		}
 		// build 194: the difficulty can be changed at any time, and another save can have another one
 		if (const auto value = Find<RE::TESGlobal>(kDamageValue); value && (value->value == kDamageLocked) != Survival()) {
@@ -365,7 +382,7 @@ namespace Holotape
 		}
 		done = true;
 		const auto menu = Find<RE::BGSTerminal>(kMenu);
-		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::BGSTerminal>(kOnOffMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kHadValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue) || !Find<RE::TESGlobal>(kMountValue) || !Find<RE::TESGlobal>(kOffValue)) {
+		if (!menu || !Find<RE::BGSNote>(kTape) || !Find<RE::TESGlobal>(kDamageValue) || !Find<RE::BGSTerminal>(kRecoveryMenu) || !Find<RE::BGSTerminal>(kSettingsMenu) || !Find<RE::BGSTerminal>(kOnOffMenu) || !Find<RE::TESGlobal>(kRecoveryValue) || !Find<RE::TESGlobal>(kHadValue) || !Find<RE::TESGlobal>(kLookValue) || !Find<RE::TESGlobal>(kCoreValue) || !Find<RE::TESGlobal>(kMapValue) || !Find<RE::TESGlobal>(kRiderValue) || !Find<RE::TESGlobal>(kMountValue) || !Find<RE::TESGlobal>(kOffValue)) {
 			REX::WARN("holotape: not in {} (an older one?); its settings stay as they come", kFile);
 			return;
 		}
@@ -373,7 +390,7 @@ namespace Holotape
 		static REL::Relocation<Source* (*)()> source{ REL::ID(2201884) };
 		source()->RegisterSink(&sink);
 		ShowState();
-		REX::INFO("holotape: listening for its menu, terminal {:08X}", menu->GetFormID());
+		REX::INFO("holotape: listening for its menu, terminal {:08X}; {} for the distance on it", menu->GetFormID(), menu->bodyTextItems.empty() ? "no text" : "a text");
 	}
 
 	// Once, as up to build 168. Builds 169 to 193 gave it again whenever she got on without it and kept her from putting it away, as a lost one couldn't be had again

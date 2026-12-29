@@ -14,6 +14,9 @@
 // Build 76: a line for the headlight (Headlight.h): its types are built and fitted like the finishes of a part. With eight lines the list of
 // parts scrolls like the others.
 //
+// Build 222 (Arli, with pictures of the power armor station): a part that wears opens its mod slots first, Model (how strong it is, BikeLook::Model) and Finish
+// (how it looks), and each of those its list. Models ask for the power armor's perks (Perks.h).
+//
 // Build 185: a line for the saddlebags (Bags.h), with what is in them and what they hold: none, canvas, or two of black leather. They come off only empty.
 //
 // The button: the game keeps a list of helpers it asks what can be done with the object being looked at (its own
@@ -25,7 +28,7 @@
 namespace ModifyMenu
 {
 	// the list of parts: BikeLook's parts, then these four lines
-	inline constexpr int kHeadlightLine = static_cast<int>(BikeLook::kParts), kFlameLine = kHeadlightLine + 1, kBagsLine = kFlameLine + 1, kCoreLine = kBagsLine + 1;
+	inline constexpr int kHeadlightLine = static_cast<int>(BikeLook::kParts), kFlameLine = kHeadlightLine + 1, kBagsLine = kFlameLine + 1, kFendersLine = kBagsLine + 1, kCoreLine = kFendersLine + 1;
 
 	// a core's charge as the screen says it: the whole percents the Pip-Boy shows, but never 0 for one that still runs
 	inline int ShownCharge(float a_percent) { return std::max(static_cast<int>(a_percent), 1); }
@@ -66,7 +69,8 @@ namespace ModifyMenu
 	// the station's sounds for these components, while the screen is open
 	void PlayWork(std::span<const BikeLook::Need> a_parts);
 
-	// the line of the list of parts the player is on: a BikeLook::Part, kHeadlightLine, kFlameLine, kBagsLine or kCoreLine; -1 = that list isn't open
+	// the line of the list of parts the player is on: a BikeLook::Part, kHeadlightLine, kFlameLine, kBagsLine or kCoreLine; build 222: also while that part's
+	// slots or models are listed; -1 = none of these lists is open
 	int LookedAt();
 
 	// build 193: the flame's colour (Flame::Color) the player is on in the list of colours; -1 = that list isn't open

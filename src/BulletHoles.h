@@ -8,5 +8,6 @@
 namespace BulletHoles
 {
 	// Main thread only. a_bike: the bike's 3D; a_parts: one bit per BikeLook::Part
+	// build 224: a_parts 0 = only those on a fender that has come off
 	void Remove(const RE::NiAVObject* a_bike, std::uint32_t a_parts);
 }

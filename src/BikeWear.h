@@ -20,30 +20,23 @@ namespace BikeWear
 	// the trim is only looks
 	constexpr bool Wears(std::size_t a_part) { return a_part < BikeLook::kParts && a_part != BikeLook::kTrim; }
 
-	// What is gone of a part, in percent: 0 = whole, 100 = broken. The old part and the one she built for its place each keep
-	// their own, so putting the other one on doesn't repair anything. New paint doesn't either: all painted panels are one set.
-	using Lost = std::array<std::array<float, 2>, BikeLook::kParts>;  // [part][0 = old, 1 = built]; saved like this
-	inline std::array<std::array<std::atomic<float>, 2>, BikeLook::kParts> lost{};
+	// What is gone of a part, in percent: 0 = whole, 100 = broken. Each model of a part (build 222; up to 221 the old one and the pre-war one) keeps
+	// its own, so putting another one on doesn't repair anything. New paint doesn't either.
+	inline std::array<std::array<std::atomic<float>, BikeLook::kModels>, BikeLook::kParts> lost{};
 
-	inline std::atomic<float>& Of(std::size_t a_part) { return lost[a_part][BikeLook::fitted.load()[a_part].finish != 0]; }
+	inline std::atomic<float>& Of(std::size_t a_part) { return lost[a_part][BikeLook::models.load()[a_part]]; }
 
-	// Build 65: parts that have just been repaired or swapped for the other one, a bit each: Driver.cpp takes their bullet holes off
+	// Build 65: parts that have just been repaired or swapped for another model, a bit each: Driver.cpp takes their bullet holes off
 	// the bike. New paint is neither.
 	inline std::atomic<std::uint32_t> renewed{ 0 };
 	inline void                       Renew(std::size_t a_part) { renewed |= 1u << a_part; }
-	inline void                       Changed(std::size_t a_part, const BikeLook::Fit& a_before, const BikeLook::Fit& a_now)
-	{
-		if ((a_before.finish != 0) != (a_now.finish != 0)) {
-			Renew(a_part);
-		}
-	}
 
 	// The condition as the list says it, in whole percents. Under half a percent isn't worth a repair; 0 is only for a broken part.
-	inline int Shown(std::size_t a_part)
+	inline int ShownOf(float gone)
 	{
-		const float gone = Of(a_part);
 		return gone < 0.5f ? 100 : gone >= 100.0f ? 0 : std::clamp(static_cast<int>(std::lround(100.0f - gone)), 1, 99);
 	}
+	inline int Shown(std::size_t a_part) { return ShownOf(Of(a_part)); }
 
 	// ------------------------------------------------------------------ what does it
 	using Moto::Impact;
@@ -92,13 +85,12 @@ namespace BikeWear
 
 	inline bool Broken(std::size_t a_part) { return Of(a_part) >= 100.0f; }
 
-	// Build 70: whether a part looks wrecked while the bike has this look on. The old and the built part each have their own wear, so in
-	// the Modify screen a whole one looks whole even while the broken one is fitted; paint doesn't mend anything. The trim goes with
-	// the panels it sits on.
-	inline bool Wrecked(std::size_t a_part, const BikeLook::Look& a_look)
+	// Build 70: whether a part looks wrecked while the bike has these models on. Each keeps its own wear, so in the Modify screen a whole one
+	// looks whole even while the broken one is fitted; paint doesn't mend anything. The trim goes with the panels it sits on.
+	inline bool Wrecked(std::size_t a_part, const BikeLook::Models& a_models)
 	{
 		const auto part = a_part == BikeLook::kTrim ? static_cast<std::size_t>(BikeLook::kPanels) : a_part;
-		return lost[part][a_look[part].finish != 0] >= 100.0f;
+		return lost[part][a_models[part]] >= 100.0f;
 	}
 
 	// Build 70: whether a part is so worn that it may break soon: from here on it also works worse (Worn)
@@ -133,11 +125,12 @@ namespace BikeWear
 	// ------------------------------------------------------------------ pre-war parts (build 75, agreed with Arli, 2026-12-13)
 	// A pre-war part takes half of every blow, landing, shot and explosion. Riding wears pre-war wheels half as fast already
 	// (WheelsPreWarKm, build 55), so that isn't halved again. The pre-war engine makes a fusion core last half as long again.
-	// All painted panels and the silver ones are pre-war panels.
-	inline constexpr float kPreWarTakes = 0.5f;
+	// Build 222 (agreed with Arli, 2026-12-28): by the part's Model, whatever it looks like. B is the pre-war part; C and D take less still, but use no
+	// less of a core and roll no longer than B, so that nothing adds up further with her perk Nuclear Physicist.
+	inline constexpr float kTakes[BikeLook::kModels]{ 1.0f, 0.5f, 0.4f, 0.3f };
 	inline constexpr float kPreWarCoreUse = 1.0f / 1.5f;
-	inline bool            PreWar(std::size_t a_part) { return BikeLook::fitted.load()[a_part].finish != 0; }
-	inline float           Toughness(std::size_t a_part) { return PreWar(a_part) ? kPreWarTakes : 1.0f; }
+	inline bool            PreWar(std::size_t a_part) { return BikeLook::models.load()[a_part] != BikeLook::kModelA; }  // Model B or better
+	inline float           Toughness(std::size_t a_part) { return kTakes[BikeLook::models.load()[a_part]]; }
 	inline float           CoreUse() { return PreWar(BikeLook::kEngine) ? kPreWarCoreUse : 1.0f; }
 
 	// ------------------------------------------------------------------ shots and explosions (build 66, agreed with Arli, 2026-12-14)
@@ -175,10 +168,10 @@ namespace BikeWear
 	}
 
 	// an explosion: every part takes it, but only half of it as long as the panels hold
-	inline Takes Blast(float a_damage)
+	inline Takes Blast(float a_damage, float a_share = 1.0f)  // a_share: Mods::BlastShare, build 227
 	{
 		Takes       out{};
-		const float all = std::max(a_damage, 0.0f) / kToBreak * 100.0f;
+		const float all = std::max(a_damage, 0.0f) / kToBreak * 100.0f * a_share;
 		for (std::size_t i = 0; i < out.size(); ++i) {
 			if (Wears(i)) {
 				out[i] = all * (i == BikeLook::kPanels ? 1.0f : 1.0f - 0.5f * Shield()) * PassedOn(i) * Toughness(i);
@@ -235,7 +228,7 @@ namespace BikeWear
 
 	// ------------------------------------------------------------------ repairing
 	// What making a broken part whole again takes: half of what building one costs. The panels' prices are for paint only, so theirs
-	// is for the sheet metal. Old or built is the same.
+	// is for the sheet metal. Every model is the same.
 	inline constexpr Need kPanelsRepair[]{ { BikeLook::kSteel, 8 }, { BikeLook::kScrews, 3 }, { BikeLook::kAdhesive, 2 } };
 	inline constexpr Need kEngineRepair[]{ { BikeLook::kSteel, 8 }, { BikeLook::kAluminum, 4 }, { BikeLook::kGears, 3 }, { BikeLook::kScrews, 3 }, { BikeLook::kOil, 2 } };
 	inline constexpr Need kFrameRepair[]{ { BikeLook::kSteel, 10 }, { BikeLook::kScrews, 3 }, { BikeLook::kAdhesive, 1 } };

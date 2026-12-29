@@ -4,9 +4,12 @@
 #include "BikeLook.h"
 #include "BikeWear.h"
 #include "Drawing.h"
+#include "Fenders.h"
 #include "FlameColors.h"
 #include "Headlight.h"
 #include "Junk.h"
+#include "Mods.h"
+#include "Perks.h"
 #include "Platform.h"
 #include "Saddlebags.h"
 
@@ -21,8 +24,12 @@ namespace ModifyMenu
 		constexpr const char* kMenuName = "RoadworthyModifyMenu";  // also the file's name: Interface\RoadworthyModifyMenu.swf
 
 		// the first list: the parts in BikeLook's order, then the headlight (build 76), the saddlebags (build 185) and the fusion core
-		constexpr std::array kPartNames{ "Body Panels", "Trim", "Engine", "Frame", "Fork and Handlebars", "Wheels", "Headlight", "Flame Color", "Saddlebags", "Fusion Core" };
+		constexpr std::array kPartNames{ "Body Panels", "Trim", "Engine", "Frame", "Fork and Handlebars", "Wheels", "Headlight", "Flame Color", "Saddlebags", "Fenders", "Fusion Core" };
 		static_assert(kPartNames.size() == kCoreLine + 1);
+
+		// build 222: the mod slots of a part that wears, in their order in its list
+		enum Slot : int { kNoSlot = -1, kModelSlot, kFinishSlot, kMiscSlot, kSlots };  // build 226: Misc, on the parts there is a mod for
+		constexpr std::array<const char*, kSlots> kSlotNames{ "Model", "Finish", "Misc" };
 
 		// The prompt and the plugin's frame update run on the main thread. The menu itself doesn't: the game runs its menu
 		// system on whichever helper thread is free, one at a time (build 44's log), so what both sides use is atomic.
@@ -48,19 +55,19 @@ namespace ModifyMenu
 		struct Order
 		{
 			enum State : std::uint8_t { kNone, kAsked, kDone, kRefused };
+			enum What : std::uint8_t { kFit, kRepair, kModel, kMisc };
 			State         state{ kNone };
 			std::uint8_t  part{ 0 };   // a line of the list of parts: a BikeLook::Part, kHeadlightLine, kFlameLine, kBagsLine or kCoreLine
-			BikeLook::Fit fit;         // what goes on that part; for the headlight, finish is the type, for the saddlebags the kind
+			BikeLook::Fit fit;         // what goes on that part; for the headlight, finish is the type, for the saddlebags the kind; for kModel the model
 			std::int16_t  charge{ 0 };  // which core goes in, by the charge it shows; 0 = none, it only comes out
-			bool          repair{ false };  // that part is only repaired
+			What          what{ kFit };     // kRepair: that part is only repaired; build 222: kModel: another model of it goes on; build 226: kMisc: that mod (fit.finish)
 		};
 		static_assert(sizeof(Order) == 8);  // in one piece for both threads
 		std::atomic<Order>                                        g_order{};
 		std::array<std::atomic<int>, BikeLook::kComponents>       g_have{};     // how many of each component there are for the bike: hers and her settlement's
 		std::atomic<std::uint32_t>                                g_counted{ 0 };  // goes up when one of them changes, or the cores she carries
 		std::array<std::string, BikeLook::kComponents>            g_names;      // theirs in the game's language; written once, before the first screen
-		std::atomic<bool>                                         g_science{ false };  // build 76: she has Science! (rank 1 or more)
-		std::string                                               g_scienceName;       // its name in the game's language; written once, as g_names
+		std::array<std::string, Perks::kPerks>                    g_perkNames;  // "Science! 1", in the game's language; written once, as g_names
 		std::atomic<int>                                          g_weight{ 0 };         // build 185: what is in the saddlebags, as shown
 		std::atomic<std::uint64_t>                                g_things{ 0 };         // and how many things
 
@@ -226,12 +233,24 @@ namespace ModifyMenu
 					const auto form = ComponentForm(i);
 					g_names[i] = form ? std::string{ RE::TESFullName::GetFullName(*form) } : "?";
 				}
-				const auto perk = RE::TESForm::GetFormByID<RE::BGSPerk>(Headlight::kSciencePerk);
-				g_scienceName = perk ? std::string{ RE::TESFullName::GetFullName(*perk) } : "Science!";
+				for (std::size_t i = 0; i < Perks::kPerks; ++i) {
+					const auto perk = RE::TESForm::GetFormByID<RE::BGSPerk>(Perks::kAll[i].form);
+					g_perkNames[i] = std::format("{} {}", perk ? RE::TESFullName::GetFullName(*perk) : std::string_view{ Perks::kAll[i].name }, Perks::kAll[i].rank);
+				}
 			}
-			const auto perk = RE::TESForm::GetFormByID<RE::BGSPerk>(Headlight::kSciencePerk);
-			const bool science = perk && player->GetPerkRank(perk) > 0;
-			changed = g_science.exchange(science) != science || changed;
+			std::uint32_t perks = 0;  // build 76: Science! for the headlights; build 222: all that something asks for
+			for (std::size_t i = 0; i < Perks::kPerks; ++i) {
+				const auto perk = RE::TESForm::GetFormByID<RE::BGSPerk>(Perks::kAll[i].form);
+				perks |= perk && player->GetPerkRank(perk) > 0 ? 1u << i : 0u;
+			}
+			if (const auto before = Perks::has.exchange(perks); before != perks) {
+				changed = true;
+				std::string names;
+				for (std::size_t i = 0; i < Perks::kPerks; ++i) {
+					names += perks & (1u << i) ? std::format("{}{}", names.empty() ? "" : ", ", g_perkNames[i]) : "";
+				}
+				REX::INFO("modify screen: her perks that something here asks for: {}", names.empty() ? "none" : names);
+			}
 			if (changed) {
 				++g_counted;
 			}
@@ -268,8 +287,17 @@ namespace ModifyMenu
 		bool Buildable(std::size_t a_type)
 		{
 			const auto price = Headlight::PriceOf(a_type);
-			return Affordable(price) && (price.empty() || !Headlight::NeedsScience(a_type) || g_science);
+			return Affordable(price) && (price.empty() || !Headlight::NeedsScience(a_type) || Perks::Has(Perks::kScience1));
 		}
+
+		// build 222: a model of a part, one that is hers or one she can build
+		bool ModelObtainable(std::size_t a_part, std::size_t a_model)
+		{
+			return BikeLook::Owned(a_part, a_model) || (Affordable(BikeLook::CostOf(a_part, a_model)) && std::ranges::all_of(BikeLook::ModelPerks(a_model), Perks::Has));
+		}
+
+		// build 226: a mod for the Misc slot, one that is hers or one she can build
+		bool ModObtainable(std::uint8_t a_mod) { return Mods::Hers(a_mod) || (Affordable(Mods::kKinds[a_mod].cost) && Perks::Has(Mods::kKinds[a_mod].perk)); }
 
 		// build 148: whether a part's finish can be had: paid for, and for plating the pre-war part it goes over
 		std::string Describe(std::size_t a_part, const BikeLook::Fit& a_fit);
@@ -312,16 +340,18 @@ namespace ModifyMenu
 				return;
 			}
 			const auto storages = CountJunk(true);
-			const bool lamp = order.part == kHeadlightLine, flame = order.part == kFlameLine;
-			const auto done = order.repair ? "repaired" : "built";
-			const auto repair = order.repair ? BikeWear::PriceOf(order.part) : std::vector<BikeLook::Need>{};
-			const auto price = order.repair ? std::span<const BikeLook::Need>{ repair } :
+			const bool lamp = order.part == kHeadlightLine, flame = order.part == kFlameLine, mends = order.what == Order::kRepair, model = order.what == Order::kModel, misc = order.what == Order::kMisc;
+			const auto done = mends ? "repaired" : "built";
+			const auto repair = mends ? BikeWear::PriceOf(order.part) : std::vector<BikeLook::Need>{};
+			const auto price = mends        ? std::span<const BikeLook::Need>{ repair } :
+			                   model        ? BikeLook::ModelPrice(order.part, order.fit.finish) :
+			                   misc         ? Mods::PriceOf(order.fit.finish) :
 			                   lamp         ? Headlight::PriceOf(order.fit.finish) :
 			                   flame        ? Flame::PriceOf(order.fit.finish) :
 			                   bags         ? Bags::PriceOf(order.fit.finish) :
 			                                  BikeLook::PriceOf(order.part, order.fit.finish);
-			if (!Affordable(price) || (lamp && !Buildable(order.fit.finish)) || (!order.repair && !lamp && !flame && !bags && !Obtainable(order.part, order.fit.finish))) {
-				REX::INFO("modify screen: {} not {}, the components are gone{}", kPartNames[order.part], done, !Affordable(price) ? "" : lamp ? " (or Science!)" : " (or the pre-war part)");
+			if (!Affordable(price) || (lamp && !Buildable(order.fit.finish)) || (model && !ModelObtainable(order.part, order.fit.finish)) || (misc && !ModObtainable(order.fit.finish)) || (!mends && !model && !misc && !lamp && !flame && !bags && !Obtainable(order.part, order.fit.finish))) {
+				REX::INFO("modify screen: {} not {}, the components are gone{}", kPartNames[order.part], done, !Affordable(price) ? "" : lamp || model || misc ? " (or a perk)" : " (or the pre-war part)");
 				order.state = Order::kRefused;
 				g_order = order;
 				return;
@@ -341,10 +371,18 @@ namespace ModifyMenu
 				}
 			}
 			taken += whose;
-			if (order.repair) {
+			if (mends) {
 				taken += std::format("; it was at {} %", BikeWear::Shown(order.part));
 				BikeWear::Of(order.part) = 0.0f;
 				BikeWear::Renew(order.part);
+			} else if (model) {  // a new part, whole; the one that comes off stays hers as it is
+				taken = std::format(" (Model {}, instead of {} at {} %):{}", BikeLook::kModelNames[order.fit.finish], BikeLook::kModelNames[BikeLook::models.load()[order.part]], BikeWear::Shown(order.part), taken);
+				BikeLook::FitModel(order.part, order.fit.finish);
+				BikeWear::Of(order.part) = 0.0f;
+				BikeWear::Renew(order.part);
+			} else if (misc) {
+				taken = std::format(" (Misc: {}, instead of {}):{}", Mods::kKinds[order.fit.finish].name, Mods::kKinds[Mods::On(order.part)].name, taken);
+				Mods::Fit(order.part, order.fit.finish);
 			} else if (lamp) {
 				taken = std::format(" {}:{}", Headlight::kKinds[order.fit.finish].name, taken);
 				Headlight::built |= 1u << order.fit.finish;
@@ -357,15 +395,14 @@ namespace ModifyMenu
 				Bags::Fit(order.fit.finish);
 			} else {
 				auto look = BikeLook::fitted.load();
-				BikeWear::Changed(order.part, look[order.part], order.fit);
 				look[order.part] = order.fit;
-				if (order.part != BikeLook::kPanels) {
-					BikeLook::built |= 1u << order.part;
+				if (order.part == BikeLook::kTrim) {
+					BikeLook::built |= 1u << BikeLook::kTrim;
 				}
 				BikeLook::fitted = look;
 				BikeLook::shown = look;
 			}
-			REX::INFO("modify screen: {} {}{}:{}", kPartNames[order.part], done, order.repair || lamp || flame || bags ? "" : std::format(" ({})", Describe(order.part, order.fit)), taken);
+			REX::INFO("modify screen: {} {}{}:{}", kPartNames[order.part], done, mends || model || misc || lamp || flame || bags ? "" : std::format(" ({})", Describe(order.part, order.fit)), taken);
 			g_work.Start(price);
 			if (!exact) {
 				REX::WARN("modify screen: what was taken isn't what it costs");
@@ -476,7 +513,7 @@ namespace ModifyMenu
 		constexpr double kAboveAlpha = 0.77;  // the heading of the list one came from
 		constexpr double kBarX = 61.1, kBarWidth = 350.0, kRowHeight = 28.0, kRowText = 18.8, kRowX = 77.4;
 		constexpr double kValueText = 16.0, kValueRight = 401.4, kValueWidth = 250.0;
-		constexpr double kFinishRight = 353.0;  // in the list of parts: what is on them ends here, their condition stands at kValueRight
+		constexpr double kFinishRight = 353.0;  // in the lists of parts and models: what is on them, or the model's name, ends here, their condition stands at kValueRight
 		constexpr double kChoicesY = 340.1;  // where the first row starts (build 76: in the list of parts too; up to 75 it had seven rows from 325.4)
 		constexpr double kMarkX = 65.7, kMarkSize = 6.9;      // the small square at what is fitted
 		constexpr double kMoreX = 79.6, kMoreUp = 326.0, kMoreDown = 509.7;  // the double arrows when the list goes on
@@ -532,16 +569,20 @@ namespace ModifyMenu
 		// where the box of the a_which-th thing a finish costs is: two side by side, then the next line
 		constexpr Point NeedBox(std::size_t a_which, double a_down = 0.0) { return { kNeedBoxX + (a_which % 2) * kNeedStepX, kNeedBoxY + a_down + (a_which / 2) * kNeedStep }; }
 
-		// Build 75: what a pre-war part is good for (BikeWear.h), on a line under the list. Nothing for an old one or the trim.
-		const char* Benefit(std::size_t a_part, std::size_t a_finish, bool a_short = false)
+		// Build 75: what a pre-war part is good for (BikeWear.h), on a line under the list; build 222: what its model is. Nothing for the part as it was found or
+		// the trim.
+		const char* Benefit(std::size_t a_part, std::size_t a_model, bool a_short = false)
 		{
-			if (a_finish == 0 || !BikeWear::Wears(a_part)) {
+			if (a_model == BikeLook::kModelA || a_model >= BikeLook::kModels || !BikeLook::HasModels(a_part)) {
 				return "";
 			}
-			if (a_part == BikeLook::kEngine) {
-				return a_short ? "Half the damage, cores last 50% longer" : "Takes half the damage, cores last 50% longer";
-			}
-			return "Takes half the damage";
+			constexpr const char* takes[][3]{
+				{ "Takes half the damage", "Takes half the damage, cores last 50% longer", "Half the damage, cores last 50% longer" },
+				{ "Takes 40% of the damage", "Takes 40% of the damage, cores last 50% longer", "40% of the damage, cores last 50% longer" },
+				{ "Takes 30% of the damage", "Takes 30% of the damage, cores last 50% longer", "30% of the damage, cores last 50% longer" },
+			};
+			static_assert(std::size(takes) == BikeLook::kModels - 1);
+			return takes[a_model - 1][a_part != BikeLook::kEngine ? 0 : a_short ? 2 : 1];
 		}
 
 		std::string Upper(std::string_view a_text)
@@ -604,7 +645,7 @@ namespace ModifyMenu
 				for (auto& n : needs) {
 					n = {};
 				}
-				for (const auto v : { &frame, &head, &above, &bar, &markLight, &markDark, &moreUp, &moreDown, &needHead, &needBoxes, &hooks, &menuObj }) {
+				for (const auto v : { &frame, &head, &above, &partHead, &partHeadText, &partHeadLines, &benefit, &bar, &markLight, &markDark, &moreUp, &moreDown, &needHead, &needBoxes, &hooks, &menuObj }) {
 					*v = Value();
 				}
 				REX::INFO("modify screen: freed");
@@ -670,7 +711,7 @@ namespace ModifyMenu
 						Move(held);
 					}
 				}
-				g_line = part < 0 ? row : -1;
+				g_line = part < 0 ? row : AtSlots() || AtModels() || AtMisc() ? part : -1;
 				g_flame = AtFlame() ? row : -1;
 				GameMenuBase::AdvanceMovie(a_delta, a_time);
 			}
@@ -844,6 +885,10 @@ namespace ModifyMenu
 				const double from = kHeadX + Number(word, "textWidth") + kHeadGap, y = kTop - kHeadStep;
 				ok = AddShape(movie, above, line, kWhite, { Line(kLeft, kHeadLeft, y, 1, true, false), Line(from, kRight, y, 1, false, true) }) && ok;
 				above.SetMember("alpha", Value(kAboveAlpha));
+				// build 222: and between the two the open part's name, while one of its slots is open; "PARTS" goes a step higher then
+				movie.CreateObject(&partHead, "flash.display.Sprite");
+				ok = partHead.IsObject() && Add(menuObj, partHead) && AddText(movie, partHead, partHeadText, bold, kHeadSize, kHeadX, kTop - kHeadStep, 400.0, "") && AddShape(movie, partHead, partHeadLines, kWhite, {}) && ok;
+				partHead.SetMember("alpha", Value(kAboveAlpha));
 
 				ok = AddShape(movie, menuObj, bar, kWhite, { Box(kBarX, 0.0, kBarWidth, kRowHeight) }) && ok;
 				ok = AddShape(movie, menuObj, markLight, kWhite, { Box(kMarkX, 0.0, kMarkSize, kMarkSize) }) && ok;
@@ -895,30 +940,41 @@ namespace ModifyMenu
 					ListCores();
 					row = std::min(row, Count() - 1);
 				}
-				const bool lamp = AtHeadlight(), flame = AtFlame(), bags = AtBags();
+				const bool lamp = AtHeadlight(), flame = AtFlame(), bags = AtBags(), fenders = AtFenders();
 				const bool stay = !Bags::CanFit(Bags::kNone, g_things);  // build 185: the saddlebags can't come off, something is inside
+				const bool slots = AtSlots(), model = AtModels(), misc = AtMisc();        // build 222
+				const auto models = BikeLook::models.load();
 				const int  count = Count(), lines = kRows;
 				first = std::clamp(first, std::max(row - lines + 1, 0), row);
 
 				// the box, with the open list's heading standing on its top line
-				headText = choosing ? Upper(kPartNames[part]) : "PARTS";
+				headText = !choosing ? "PARTS" : slot == kNoSlot ? Upper(kPartNames[part]) : Upper(kSlotNames[slot]);
 				head.SetMember("text", Value(headText.c_str()));
 				const double from = kHeadX + Number(head, "textWidth") + kHeadGap;
-				bool         costs = choosing && !core && !(bags && Bags::AllBuilt()) && !(flame && Flame::AllBuilt());  // a core costs nothing, nor do saddlebags and flames that are hers
+				bool         costs = choosing && !core && !slots && !(bags && Bags::AllBuilt()) && !(flame && Flame::AllBuilt());  // a core costs nothing, nor do saddlebags and flames that are hers
 				for (std::size_t i = 0; !choosing && i < BikeLook::kParts; ++i) {
 					costs = costs || !BikeWear::PriceOf(i).empty();  // the same size for the whole list, so it doesn't jump from line to line
 				}
 				// build 75: room for the line about a pre-war part, for the whole list as for the costs: when a part that wears is
 				// open, or in the list of parts when one of them is pre-war
-				bool room = choosing && BikeWear::Wears(part);
+				// (build 222: in a part's slots when its model has such a line, and in the list of its models)
+				bool room = model || misc || (slots && (*Benefit(part, models[part]) || Mods::On(part) != Mods::kNone));  // build 226: or it has a mod
 				for (std::size_t i = 0; !choosing && i < BikeLook::kParts; ++i) {
-					room = room || *Benefit(i, look[i].finish);
+					room = room || *Benefit(i, models[i]);
 				}
 				room = room || (bags && stay && !costs);  // the line that says so; with costs in the list it stands where they do, as none costs nothing
 				needDown = room ? kBenefitStep : 0.0;
 				const double bottom = (costs ? kBottom : kPartsBottom) + needDown;
 				Fill(frame, kWhite, { Line(kLeft, kHeadLeft, kTop, 1, true, false), Line(from, kRight, kTop, 1, false, true), Line(kLeft, kRight, bottom, -1, true, true) });
 				above.SetMember("visible", Value(choosing));
+				above.SetMember("y", Value(slot == kNoSlot ? 0.0 : -kHeadStep));
+				partHead.SetMember("visible", Value(slot != kNoSlot));
+				if (slot != kNoSlot) {
+					const auto name = Upper(kPartNames[part]);
+					partHeadText.SetMember("text", Value(name.c_str()));
+					const double after = kHeadX + Number(partHeadText, "textWidth") + kHeadGap, y = kTop - kHeadStep;
+					Fill(partHeadLines, kWhite, { Line(kLeft, kHeadLeft, y, 1, true, false), Line(after, kRight, y, 1, false, true) });
+				}
 
 				const double start = kChoicesY;
 				bool         marked = false;
@@ -933,6 +989,7 @@ namespace ModifyMenu
 						continue;
 					}
 					r.left.clear();
+					r.text.clear();  // build 227: or the list before stands here still, where a list has nothing of its own to say (Fenders, Misc)
 					bool fitted = false, dim = false;
 					if (core) {
 						const auto& c = cores[n];
@@ -955,6 +1012,25 @@ namespace ModifyMenu
 						fitted = kind == Bags::fitted;
 						r.text = fitted && kind != Bags::kNone ? Saddlebags::OfAll(g_weight) : "";
 						dim = kind == Bags::kNone ? stay : !Affordable(Bags::PriceOf(kind));
+					} else if (fenders) {  // build 224
+						const auto kind = Fenders::At(n);
+						r.called = Fenders::kNames[kind];
+						fitted = kind == Fenders::fitted;
+						dim = !Fenders::CanFit(kind);
+					} else if (slots) {  // build 222: what is in each slot
+						r.called = n == kModelSlot ? std::format("Model {}", BikeLook::kModelNames[models[part]]) : kSlotNames[n];  // build 229: letter and name, as in the list it opens
+						r.text = n == kModelSlot ? BikeLook::kModelTitles[models[part]] : n == kMiscSlot ? Mods::kKinds[Mods::On(part)].name : Describe(part, look[part]);
+					} else if (model) {  // each one that is hers with its own condition
+						r.called = std::format("Model {}", BikeLook::kModelNames[n]);
+						r.text = BikeLook::kModelTitles[n];  // build 229, in the columns of the list of parts
+						r.left = BikeLook::Owned(part, n) ? std::format("{} %", BikeWear::ShownOf(BikeWear::lost[part][n])) : "";
+						fitted = n == models[part];
+						dim = !ModelObtainable(part, n);
+					} else if (misc) {  // build 226
+						const auto mod = Mods::At(part, n);
+						r.called = Mods::kKinds[mod].name;
+						fitted = mod == Mods::On(part);
+						dim = !ModObtainable(mod);
 					} else if (choosing) {
 						const auto  number = FinishAt(n);
 						const auto& finish = BikeLook::FinishesOf(part)[number];
@@ -965,12 +1041,14 @@ namespace ModifyMenu
 					} else {
 						r.called = kPartNames[n];
 						if (n < BikeLook::kParts) {
-							r.text = Describe(n, look[n]);
+							r.text = BikeLook::HasModels(n) ? std::format("Model {}", BikeLook::kModelNames[models[n]]) : Describe(n, look[n]);
 							r.left = BikeWear::Wears(n) ? std::format("{} %", BikeWear::Shown(n)) : "";
 						} else if (n == kHeadlightLine) {
 							r.text = Headlight::kKinds[Headlight::Lit()].name;
 						} else if (n == kFlameLine) {
 							r.text = Flame::kKinds[Flame::fitted].name;
+						} else if (n == kFendersLine) {
+							r.text = Fenders::kNames[Fenders::fitted];
 						} else if (n == kBagsLine) {
 							r.text.clear();
 							r.left = Bags::fitted == Bags::kNone ? "None" : Saddlebags::OfAll(g_weight);
@@ -982,7 +1060,7 @@ namespace ModifyMenu
 					}
 					const double middle = start + (i + 0.5) * kRowHeight;
 					Say(r.name, r.called.c_str(), kRowText, middle, chosen, dim);
-					r.value.SetMember("x", Value((choosing ? kValueRight : kFinishRight) - kValueWidth + kGutter));
+					r.value.SetMember("x", Value((choosing && !model ? kValueRight : kFinishRight) - kValueWidth + kGutter));
 					Say(r.value, r.text.c_str(), kValueText, middle, chosen, dim);
 					Say(r.state, r.left.c_str(), kValueText, middle, chosen, dim);
 					if (chosen) {
@@ -1007,20 +1085,49 @@ namespace ModifyMenu
 				const auto price = lamp              ? Headlight::PriceOf(sel) :
 				                   flame             ? Flame::PriceOf(sel) :
 				                   bags              ? Bags::PriceOf(sel) :
-				                   choosing && !core ? BikeLook::PriceOf(part, FinishAt(row)) :
+				                   model             ? BikeLook::ModelPrice(part, sel) :
+				                   misc              ? Mods::PriceOf(Mods::At(part, sel)) :
+				                   AtFinishes()      ? BikeLook::PriceOf(part, FinishAt(row)) :
 				                                       std::span<const BikeLook::Need>{ repair };
-				const bool bare = AtFinishes() && BikeLook::NeedsPreWar(part, FinishAt(row));  // build 148
-				ShowNeeds(price, lamp && !price.empty() && Headlight::NeedsScience(sel) ? std::format("{} 1", g_scienceName) : bare ? "Pre-War Part 0/1" : "", lamp && g_science);
-				ShowBenefit(core || lamp || flame ? "" : bags ? (stay && sel == Bags::kNone ? "Empty them first" : "") : choosing ? Benefit(static_cast<std::size_t>(part), FinishAt(row)) : sel < BikeLook::kParts ? Benefit(sel, look[sel].finish) : "", choosing ? part : row);
+				const bool        bare = AtFinishes() && BikeLook::NeedsPreWar(part, FinishAt(row));  // build 148
+				std::vector<Also> also;  // what it needs beside components
+				if (lamp && !price.empty() && Headlight::NeedsScience(sel)) {
+					also.push_back({ g_perkNames[Perks::kScience1], Perks::Has(Perks::kScience1) });
+				} else if (fenders && Fenders::TakesOff(Fenders::At(static_cast<int>(sel)))) {
+					also.push_back({ g_perkNames[Fenders::kPerk], Perks::Has(Fenders::kPerk) });
+				} else if (bare) {
+					also.push_back({ part == BikeLook::kTrim ? "Pre-War Part 0/1" : "Model B or better", false });
+				} else if (misc && !price.empty()) {
+					const auto perk = Mods::kKinds[Mods::At(part, sel)].perk;
+					also.push_back({ g_perkNames[perk], Perks::Has(perk) });
+				} else if (model && !price.empty()) {
+					for (const auto perk : BikeLook::ModelPerks(sel)) {
+						also.push_back({ g_perkNames[perk], Perks::Has(perk) });
+					}
+				}
+				ShowNeeds(price, also);
+				const std::size_t of = choosing ? part : row, is = model ? sel : of < BikeLook::kParts ? models[of] : 0;
+				const auto& mod = Mods::kKinds[misc ? Mods::At(part, sel) : slots && row == kMiscSlot ? Mods::On(part) : Mods::kNone];
+				const bool  mods = misc || (slots && row == kMiscSlot);
+				ShowBenefit(mods ? mod.does : core || lamp || flame || fenders || AtFinishes() ? "" : bags ? (stay && sel == Bags::kNone ? "Empty them first" : "") : Benefit(of, is), mods ? mod.doesShort : Benefit(of, is, true));
 				if (!choosing) {
 					ShowHints(bottom, { { "A", "ENTER)", "CHOOSE" }, { "C", "R)", repair.empty() ? "" : "REPAIR", !Affordable(price) }, { "B", "TAB)", "DONE" } });
 				} else if (core) {
 					const auto& c = cores[row];
 					ShowHints(bottom, { { "A", "ENTER)", c.fitted ? "" : !c.charge ? "TAKE OUT" : cores[0].fitted ? "PUT IN" : "SWAP" }, { "B", "TAB)", "BACK" } });
+				} else if (slots) {
+					ShowHints(bottom, { { "A", "ENTER)", "CHOOSE" }, { "B", "TAB)", "BACK" } });
+				} else if (misc) {
+					const auto at = Mods::At(part, sel);
+					ShowHints(bottom, { { "A", "ENTER)", at == Mods::On(part) ? "" : at == Mods::kNone ? "TAKE OFF" : price.empty() ? "FIT" : "BUILD", !ModObtainable(at) }, { "B", "TAB)", "BACK" } });
+				} else if (model) {
+					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", !ModelObtainable(part, sel) }, { "B", "TAB)", "BACK" } });
 				} else if (lamp) {
 					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", !Buildable(sel) }, { "B", "TAB)", "BACK" } });
 				} else if (flame) {
 					ShowHints(bottom, { { "A", "ENTER)", price.empty() ? "FIT" : "BUILD", !Affordable(price) }, { "B", "TAB)", "BACK" } });
+				} else if (fenders) {
+					ShowHints(bottom, { { "A", "ENTER)", Fenders::At(static_cast<int>(sel)) == Fenders::fitted ? "" : Fenders::TakesOff(Fenders::At(static_cast<int>(sel))) ? "TAKE OFF" : "FIT", !Fenders::CanFit(Fenders::At(static_cast<int>(sel))) }, { "B", "TAB)", "BACK" } });
 				} else if (bags) {
 					ShowHints(bottom, { { "A", "ENTER)", sel == Bags::fitted ? "" : sel == Bags::kNone ? "TAKE OFF" : price.empty() ? "FIT" : "BUILD", sel == Bags::kNone ? stay : !Affordable(price) }, { "B", "TAB)", "BACK" } });
 				} else {
@@ -1039,7 +1146,7 @@ namespace ModifyMenu
 			}
 
 			// build 75: the line about a pre-war part (build 185: or why the saddlebags don't come off); the short words if the long ones don't fit in the box
-			void ShowBenefit(const char* a_text, int a_part)
+			void ShowBenefit(const char* a_text, const char* a_short)
 			{
 				benefit.SetMember("visible", Value(*a_text != 0));
 				if (!*a_text) {
@@ -1050,7 +1157,7 @@ namespace ModifyMenu
 				const double     width = Number(benefit, "textWidth");
 				const bool       fits = width <= room;
 				if (!fits) {
-					benefit.SetMember("text", Value(Benefit(static_cast<std::size_t>(a_part), 1, true)));
+					benefit.SetMember("text", Value(a_short));
 				}
 				if (measured.size() < 4 && measured.insert(a_text).second) {
 					REX::INFO("modify screen: the line \"{}\" is {:.0f} wide, {:.0f} fit{}", a_text, width, room, fits ? "" : std::format("; the short one instead, {:.0f} wide", Number(benefit, "textWidth")));
@@ -1058,11 +1165,16 @@ namespace ModifyMenu
 			}
 
 			// under the list: what the chosen finish or the repair of the chosen part costs, as "what she has / what it takes"; nothing if it's free.
-			// Build 76: and a_also, what else it needs, after them, dim if she hasn't got it (a_got): the perk for a headlight type, "Science! 1";
-			// build 148: the pre-war part that plating goes over.
-			void ShowNeeds(std::span<const BikeLook::Need> a_price, const std::string& a_also, bool a_got)
+			// Build 76: and a_also, what else it needs, after them, dim if she hasn't got it: the perk for a headlight type, "Science! 1";
+			// build 148: the pre-war part that plating goes over; build 222: the perks for a model.
+			struct Also
 			{
-				const std::size_t shown = a_price.size() + (a_also.empty() ? 0 : 1);
+				std::string text;
+				bool        got{ false };
+			};
+			void ShowNeeds(std::span<const BikeLook::Need> a_price, std::span<const Also> a_also)
+			{
+				const std::size_t shown = a_price.size() + a_also.size();
 				needHead.SetMember("visible", Value(shown > 0));
 				needHead.SetMember("y", Value(kNeedBase + needDown - kGutter - kAscent * kNeedSize));
 				std::vector<Outline> boxes;
@@ -1071,11 +1183,11 @@ namespace ModifyMenu
 					const bool there = i < shown;
 					n.line.SetMember("visible", Value(there));
 					if (there) {
-						const bool also = i == a_price.size();
+						const bool also = i >= a_price.size();
 						const int  have = also ? 0 : g_have[a_price[i].what].load();
-						n.text = also ? a_also : std::format("{} {}/{}", g_names[a_price[i].what], have, a_price[i].count);
+						n.text = also ? a_also[i - a_price.size()].text : std::format("{} {}/{}", g_names[a_price[i].what], have, a_price[i].count);
 						n.line.SetMember("text", Value(n.text.c_str()));
-						n.line.SetMember("alpha", Value((also ? !a_got : have < a_price[i].count) ? kDim : 1.0));
+						n.line.SetMember("alpha", Value((also ? !a_also[i - a_price.size()].got : have < a_price[i].count) ? kDim : 1.0));
 						const auto at = NeedBox(i, needDown);
 						n.line.SetMember("y", Value(Base(at[1] + kNeedBoxHeight * 0.5, kNeedText) - kGutter - kAscent * kNeedText));
 						boxes.push_back(Box(at[0], at[1], kNeedBoxWidth, kNeedBoxHeight));
@@ -1126,11 +1238,17 @@ namespace ModifyMenu
 			bool AtHeadlight() const { return part == kHeadlightLine; }
 			bool AtFlame() const { return part == kFlameLine; }
 			bool AtBags() const { return part == kBagsLine; }
-			bool AtFinishes() const { return part >= 0 && !AtCore() && !AtHeadlight() && !AtFlame() && !AtBags(); }  // a part's
+			bool AtFenders() const { return part == kFendersLine; }
+			// build 222: a part that wears opens its slots, one of these its list; the trim has only its finishes
+			bool HasSlots() const { return part >= 0 && BikeLook::HasModels(part); }
+			bool AtSlots() const { return HasSlots() && slot == kNoSlot; }
+			bool AtModels() const { return HasSlots() && slot == kModelSlot; }
+			bool AtMisc() const { return HasSlots() && slot == kMiscSlot; }
+			bool AtFinishes() const { return part == BikeLook::kTrim || (HasSlots() && slot == kFinishSlot); }
 
 			int Count() const
 			{
-				return static_cast<int>(part < 0 ? kPartNames.size() : AtCore() ? cores.size() : AtHeadlight() ? Headlight::kTypes : AtFlame() ? Flame::kColors : AtBags() ? Bags::kKinds : BikeLook::OfferedOn(part).size());
+				return static_cast<int>(part < 0 ? kPartNames.size() : AtCore() ? cores.size() : AtHeadlight() ? Headlight::kTypes : AtFlame() ? Flame::kColors : AtBags() ? Bags::kKinds : AtFenders() ? static_cast<std::size_t>(Fenders::kKinds) : AtSlots() ? static_cast<std::size_t>(Mods::CountFor(part) ? kSlots : kMiscSlot) : AtMisc() ? 1 + Mods::CountFor(part) : AtModels() ? static_cast<std::size_t>(BikeLook::kModels) : BikeLook::OfferedOn(part).size());
 			}
 
 			// build 135: the finish on a line of the open part's list; not its line's number any more, as some are taken out
@@ -1166,6 +1284,14 @@ namespace ModifyMenu
 				BikeLook::shown = look;
 			}
 
+			// build 222: a model has no look of its own, but a broken one looks wrecked
+			void TryModel()
+			{
+				auto now = BikeLook::models.load();
+				now[part] = static_cast<std::uint8_t>(row);
+				BikeLook::shownModels = now;
+			}
+
 			void Move(int a_by)
 			{
 				const int to = std::clamp(row + a_by, 0, Count() - 1);
@@ -1173,7 +1299,11 @@ namespace ModifyMenu
 					Sound(kSoundMove);
 					row = to;
 					if (AtFinishes()) {
-						Try();  // the headlight's types aren't shown on the bike: it is only lit while she rides; the flame's colours: FlameLookedAt
+						Try();
+					} else if (AtModels()) {
+						TryModel();  // the headlight's types aren't shown on the bike: it is only lit while she rides; the flame's colours: FlameLookedAt
+					} else if (AtFenders()) {
+						Fenders::shown = Fenders::At(row);
 					} else if (AtBags()) {
 						Bags::shown = static_cast<std::size_t>(row);
 					}
@@ -1189,13 +1319,20 @@ namespace ModifyMenu
 				if (part < 0) {
 					Sound(kSoundOK);
 					part = row;
-					if (AtCore()) {
+					slot = kNoSlot;
+					if (AtSlots()) {
+						row = 0;
+						shine = 0;
+					} else if (AtCore()) {
 						row = g_core < 0.0f ? 0 : 1;  // what is in the bike
 					} else if (AtHeadlight()) {
 						row = static_cast<int>(Headlight::Lit());
 						shine = 0;
 					} else if (AtFlame()) {
 						row = static_cast<int>(Flame::fitted.load());
+						shine = 0;
+					} else if (AtFenders()) {
+						row = Fenders::LineOf(Fenders::fitted);
 						shine = 0;
 					} else if (AtBags()) {
 						row = static_cast<int>(Bags::fitted.load());
@@ -1208,6 +1345,48 @@ namespace ModifyMenu
 					first = 0;
 					held = 0;
 					Refresh();
+				} else if (AtSlots()) {  // build 222
+					Sound(kSoundOK);
+					slot = row;
+					const auto fit = BikeLook::fitted.load()[part];
+					row = AtModels() ? BikeLook::models.load()[part] : AtMisc() ? static_cast<int>(Mods::RowOf(part, Mods::On(part))) : BikeLook::RowOf(part, fit.finish);
+					shine = fit.shine;
+					first = 0;
+					held = 0;
+					Refresh();
+				} else if (AtMisc()) {  // build 226
+					const auto mod = Mods::At(part, row);
+					if (mod == Mods::On(part)) {
+						return;
+					}
+					const bool can = ModObtainable(mod);
+					Sound(can ? kSoundOK : kSoundBack);
+					if (!can) {
+						return;
+					}
+					if (!Mods::Hers(mod)) {
+						g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(part), { mod, 0 }, 0, Order::kMisc };
+						return;
+					}
+					REX::INFO("modify screen: {} fitted: Misc {}, instead of {}", kPartNames[part], Mods::kKinds[mod].name, Mods::kKinds[Mods::On(part)].name);
+					Mods::Fit(part, mod);
+					Leave();
+				} else if (AtModels()) {
+					const bool can = ModelObtainable(part, row);
+					Sound(can ? kSoundOK : kSoundBack);
+					if (!can) {
+						return;
+					}
+					if (!BikeLook::Owned(part, row)) {
+						g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(part), { static_cast<std::uint8_t>(row), 0 }, 0, Order::kModel };
+						return;
+					}
+					if (const auto was = BikeLook::models.load()[part]; was != row) {
+						BikeLook::FitModel(part, static_cast<std::uint8_t>(row));
+						BikeWear::Renew(part);
+						REX::INFO("modify screen: {} fitted: Model {} at {} %, instead of {}", kPartNames[part], BikeLook::kModelNames[row], BikeWear::Shown(part), BikeLook::kModelNames[was]);
+					}
+					Leave();
 				} else if (AtCore()) {
 					if (!cores[row].fitted) {
 						Sound(kSoundOK);
@@ -1241,6 +1420,17 @@ namespace ModifyMenu
 					Flame::Fit(color);
 					REX::INFO("modify screen: flame color fitted: {}", Flame::kKinds[color].name);
 					Leave();
+				} else if (AtFenders()) {  // build 224: nothing to pay
+					const auto kind = Fenders::At(row);
+					if (kind != Fenders::fitted) {
+						const bool can = Fenders::CanFit(kind);
+						Sound(can ? kSoundOK : kSoundBack);
+						if (can) {
+							Fenders::Fit(kind);
+							REX::INFO("modify screen: fenders fitted: {}", Fenders::kNames[kind]);
+							Leave();
+						}
+					}
 				} else if (AtBags()) {
 					const auto kind = static_cast<std::size_t>(row);
 					if (kind != Bags::fitted) {  // all of it on the main thread: paying, and whether they are empty when they come off
@@ -1261,7 +1451,6 @@ namespace ModifyMenu
 						return;
 					}
 					auto look = BikeLook::fitted.load();
-					BikeWear::Changed(part, look[part], Chosen());
 					look[part] = Chosen();
 					BikeLook::fitted = look;
 					REX::INFO("modify screen: {} fitted: {}", kPartNames[part], Describe(part, look[part]));
@@ -1280,7 +1469,7 @@ namespace ModifyMenu
 					return;
 				}
 				if (Affordable(price)) {
-					g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(row), {}, 0, true };  // heard when it's done
+					g_order = Order{ Order::kAsked, static_cast<std::uint8_t>(row), {}, 0, Order::kRepair };  // heard when it's done
 				} else {
 					Sound(kSoundBack);
 				}
@@ -1300,18 +1489,25 @@ namespace ModifyMenu
 			static void ShowFitted()
 			{
 				BikeLook::shown = BikeLook::fitted.load();
+				BikeLook::shownModels = BikeLook::models.load();
 				Bags::shown = Bags::fitted.load();
+				Fenders::shown = Fenders::fitted.load();
 			}
 
-			// back to the list of parts; what was only being looked at comes off again
+			// back to the list of parts, or (build 222) from one of a part's slots to its slots; what was only being looked at comes off again
 			void Leave()
 			{
 				if (Waiting()) {
 					return;
 				}
 				ShowFitted();
-				row = part;
-				part = -1;
+				if (slot != kNoSlot) {
+					row = slot;
+					slot = kNoSlot;
+				} else {
+					row = part;
+					part = -1;
+				}
 				first = 0;
 				held = 0;
 				Refresh();
@@ -1341,7 +1537,9 @@ namespace ModifyMenu
 			std::unique_ptr<RE::BSGFxShaderFXTarget> back;
 			std::array<Row, kRows>                   rows;
 			std::array<Hint, 3>                      hints;
-			std::array<NeedRow, BikeLook::kMostNeeds> needs;
+			std::array<NeedRow, 6>                   needs;  // as many as fit under the list, three lines of two
+			static_assert(BikeLook::kMostNeeds <= 6);
+			Value                                    partHead, partHeadText, partHeadLines;  // build 222: the open part's name over its open slot's
 			Value                                    frame, head, above, bar, markLight, markDark, moreUp, moreDown, needHead, needBoxes, hooks;
 			Value                                    benefit;           // build 75: the line about a pre-war part
 			double                                   needDown{ 0.0 };   // how far the costs stand lower for it
@@ -1350,6 +1548,7 @@ namespace ModifyMenu
 			std::string                              headText;
 			std::vector<Core>                        cores;       // the fusion core's list as it was last drawn
 			int                                      part{ -1 };  // the line of the list of parts that is open: a part's finishes, the headlight's types, the saddlebags' kinds or the cores; -1 = the list of parts
+			int                                      slot{ kNoSlot };  // build 222: the one of that part's slots that is open
 			int                                      row{ 0 };    // the chosen row of the open list
 			int                                      first{ 0 };  // the row at the top of what is visible of it
 			int                                      shine{ 0 };  // the shine level while choosing

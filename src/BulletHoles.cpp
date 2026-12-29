@@ -58,7 +58,7 @@ namespace BulletHoles
 			}
 			++bikes;
 			const auto& at = entry->hole->at;
-			if (BikeShape::Under({ at[0], at[1], at[2] }) & a_parts) {
+			if (a_parts ? (BikeShape::Under({ at[0], at[1], at[2] }) & a_parts) != 0 : BikeShape::OnMissingFender({ at[0], at[1], at[2] })) {
 				Entry **it = list.data + i, **next = nullptr;
 				erase(&list, &next, &it);
 				++gone;

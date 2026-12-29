@@ -1,4 +1,5 @@
 #include "BikeShape.h"
+#include "Fenders.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,15 +24,24 @@ namespace BikeShape
 
 		Vec Corner(std::uint16_t a_i) { return { kCorners[a_i][0] / 64.0f, kCorners[a_i][1] / 64.0f, kCorners[a_i][2] / 64.0f }; }
 
-		// for each part the least of what a_measure says about its triangles
+		// for each part the least of what a_measure says about its triangles; build 224: those of a fender only while it is on, or only those of the ones that are off
 		template <class Measure>
-		PerPart Least(Measure a_measure)
+		PerPart Least(Measure a_measure, bool a_missing = false)
 		{
 			PerPart     out;
 			std::size_t next = 0;
+			const auto  on = Fenders::fitted.load();
 			for (std::size_t part = 0; part < out.size(); ++part) {
 				out[part] = kNone;
+				const std::size_t begin = next;
 				for (const std::size_t end = next + kCounts[part]; next < end; ++next) {
+					bool missing = false;
+					for (const auto& f : kFenderParts) {
+						missing = missing || (f.part == part && next - begin >= f.first && next - begin < f.first + f.count && !Fenders::On(on, f.which));
+					}
+					if (missing != a_missing) {
+						continue;
+					}
 					const auto& t = kTriangles[next];
 					out[part] = std::min(out[part], a_measure(Corner(t[0]), Corner(t[1]), Corner(t[2])));
 				}
@@ -134,6 +144,13 @@ namespace BikeShape
 	}
 
 	Order Around(const Vec& a_at) { return Sorted(Distances(a_at)); }
+
+	bool OnMissingFender(const Vec& a_at)
+	{
+		const auto away = [&](const Vec& a, const Vec& b, const Vec& c) { return Away(a_at, a, b, c); };
+		const auto gone = Least(away, true), there = Least(away);
+		return *std::ranges::min_element(gone) < *std::ranges::min_element(there);
+	}
 
 	std::uint32_t Under(const Vec& a_at)
 	{

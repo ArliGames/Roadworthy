@@ -86,7 +86,7 @@ namespace Quest
 		constexpr std::uint32_t kOldBikeBit = 1u << std::size(kParts);  // in triedToHold, after the parts
 
 		std::atomic<bool> readTape{ false };  // the interface's thread tells
-		std::atomic<bool> busy{ false };      // a step is waiting for the game's main thread
+		std::atomic<bool> busy{ false };      // a step is waiting for its turn as an F4SE task
 		std::atomic<int>  game{ 0 };          // counts the games loaded and started: a step asked for in one isn't done in the next
 		struct
 		{
@@ -723,7 +723,7 @@ namespace Quest
 		} else {
 			now.startedAt = -100.0;
 		}
-		// on the game's main thread, where its own scripts' calls of these run; this is the player's update, on another one
+		// as an F4SE task: right after the game's own queue, off the main thread, once the world is drawn, where the game's scripts run too
 		if (const auto task = F4SE::GetTaskInterface()) {
 			busy = true;
 			task->AddTask([step, which, asked = game.load()]() {

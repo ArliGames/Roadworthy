@@ -34,4 +34,7 @@ namespace BikeShape
 
 	// the parts a bullet hole at this place is on, a bit each
 	std::uint32_t Under(const Vec& a_at);
+
+	// Build 224: this place is on a fender that is off, so what is there hangs in the air. (All of the above is without the fenders that are off.)
+	bool OnMissingFender(const Vec& a_at);
 }

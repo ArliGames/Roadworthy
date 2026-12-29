@@ -2,6 +2,7 @@
 
 #include "BikeLook.h"
 #include "BikeWear.h"
+#include "Fenders.h"
 #include "Hooks.h"
 #include "Platform.h"
 
@@ -165,6 +166,11 @@ namespace Pieces
 		int          thrown = 0, problems = 0;
 		for (std::size_t i = 0; i < std::size(kPieces); ++i) {
 			if (!(a_parts >> kPieces[i].part & 1)) {
+				continue;
+			}
+			// build 224: nothing comes off a fender that isn't there: the fourth panel piece starts at the rear one, those on the lower fork at the front one
+			const bool front = std::string_view{ kPieces[i].node } == "MC_ForkLower";
+			if (kPieces[i].part == BikeLook::kPanels && ((front && !Fenders::On(Fenders::fitted, Fenders::kFront)) || (i == 3 && !Fenders::On(Fenders::fitted, Fenders::kRear)))) {
 				continue;
 			}
 			const auto node = a_bike->GetObjectByName(RE::BSFixedString(kPieces[i].node));
