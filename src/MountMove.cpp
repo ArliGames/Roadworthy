@@ -57,6 +57,9 @@ namespace MountMove
 
 		constexpr int kLeg[2][3]{ { Rider::kLThigh, Rider::kLCalf, Rider::kLFoot }, { Rider::kRThigh, Rider::kRCalf, Rider::kRFoot } };
 		constexpr int kArm[2][3]{ { Rider::kLUpper, Rider::kLFore1, Rider::kLHand }, { Rider::kRUpper, Rider::kRFore1, Rider::kRHand } };
+		constexpr Vec3  kWristAtGrip{ 29.7f, 3.8f, 92.9f };       // build 234: her left wrist with the hand on its grip, in the bike's model (units) ...
+		constexpr float kAtGrip = 3.0f, kOffGrip = 30.0f;         // ... so near she holds it, and so far away she doesn't yet
+
 		constexpr Vec3 kToe[2]{ { 10.6619f, 0.0036f, -0.0007f }, { 10.6615f, 0.0f, 0.0f } };  // the toe joint against its foot (skeleton.nif)
 
 		// her whole body as the movement has it at that moment, lifted by a_up units
@@ -72,13 +75,30 @@ namespace MountMove
 			s.SetWorldPosition(kCOM, a_bike.t + a_bike.R * (f.hips * a_bike.s) + a_bike.R.Col(2) * (a_bike.s * a_up) - (s.world[kPelvis].t - s.world[kCOM].t));
 		}
 
-		// her hands stay with the bike where the ground lifts or lowers her body
-		float Hands(Rider::Skeleton& s, const Move& a_move, const Rider::Xf& a_bike, float a_up, float a_t)
+		// her hands stay with the bike where the ground lifts or lowers her body, and (build 234) where the bike leans on its stand or its bars are turned
+		float Hands(Rider::Skeleton& s, const Move& a_move, const Rider::Xf& a_bike, float a_up, float a_t, const Drawn* a_drawn)
 		{
 			float shortBy = 0.0f;
 			for (int side = 0; side < 2; ++side) {
-				const float hand = -a_up * Smooth(a_move.hold[side] - 0.35f, a_move.hold[side], a_t);
-				if (std::fabs(hand) > 0.01f) {
+				const float holds = Smooth(a_move.hold[side] - 0.35f, a_move.hold[side], a_t);
+				const float hand = -a_up * holds;
+				if (a_drawn && holds > 0.0f) {
+					const auto& wrist = s.world[kArm[side][2]];
+					const Vec3  was = wrist.t, there = was - a_bike.R.Col(2) * (a_bike.s * a_up);  // as the movement has it at the bike
+					const Vec3  at = a_bike.R.Transposed() * (there - a_bike.t) / a_bike.s;
+					const Vec3  grip{ side == 0 ? kWristAtGrip.x : -kWristAtGrip.x, kWristAtGrip.y, kWristAtGrip.z };
+					const float bars = 1.0f - Smooth(kAtGrip, kOffGrip, (at - grip).Length());  // near the grips it goes with the bars, elsewhere with the bike itself
+					const Vec3  onBike = a_drawn->bike.t + a_drawn->bike.R * (at * a_drawn->bike.s);
+					const Vec3  onBars = a_drawn->fork.t + a_drawn->fork.R * ((at - a_drawn->forkBase) * a_drawn->fork.s);
+					const Vec3  to = was + (onBike + (onBars - onBike) * bars - was) * holds;
+					const Mat3  back = a_bike.R.Transposed();
+					const Quat  turn = VMath::Slerp(Quat{}, VMath::Slerp(Rider::ToQuat(a_drawn->bike.R * back), Rider::ToQuat(a_drawn->fork.R * back), bars), holds);
+					if ((to - was).Length() > 0.01f || std::fabs(turn.w) < 0.9999999f) {
+						const Mat3 turned = turn.ToMat3() * wrist.R;
+						shortBy = std::max(shortBy, Rider::MoveEnd(s, kArm[side][0], kArm[side][1], kArm[side][2], to));
+						s.SetWorldRotation(kArm[side][2], turned);
+					}
+				} else if (std::fabs(hand) > 0.01f) {
 					shortBy = std::max(shortBy, Rider::MoveEnd(s, kArm[side][0], kArm[side][1], kArm[side][2], s.world[kArm[side][2]].t + a_bike.R.Col(2) * (a_bike.s * hand)));
 				}
 			}
@@ -225,7 +245,7 @@ namespace MountMove
 
 	float Over(const Move& a_move, float a_t) { return Smooth(a_move.over, a_move.length, a_t); }
 
-	Posed Pose(Rider::Skeleton a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding)
+	Posed Pose(Rider::Skeleton a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Drawn* a_drawn)
 	{
 		using namespace Rider;
 		auto&       s = a_skel;
@@ -242,7 +262,7 @@ namespace MountMove
 				out.legShort = std::max(out.legShort, MoveEnd(s, kLeg[side][0], kLeg[side][1], kLeg[side][2], s.world[kLeg[side][2]].t + up * foot));
 			}
 		}
-		out.armShort = Hands(s, a_move, a_bike, body, a_t);
+		out.armShort = Hands(s, a_move, a_bike, body, a_t, a_drawn);
 
 		// and over into the riding pose
 		const float over = Over(a_move, a_t);
@@ -269,7 +289,7 @@ namespace MountMove
 	// Build 181. The bike is upright under her here, whatever tilt it is drawn with: she and the ground are what counts, and the riding pose brings the tilt with it.
 	// Her feet are held by the ball: while one stands, its ball stays on one spot on the ground, however her body, her size or the pose she goes over into move the
 	// rest of the leg. That spot is where her foot is already (a_foot), or where the pose she ends in has it, so nothing slides at either end.
-	Posed PoseOff(const Rider::Skeleton& a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Standing& a_standing, const Vec3* a_foot)
+	Posed PoseOff(const Rider::Skeleton& a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Standing& a_standing, const Vec3* a_foot, const Drawn* a_drawn)
 	{
 		using namespace Rider;
 		const Vec3 up = a_bike.R.Col(2) * a_bike.s;
@@ -289,7 +309,7 @@ namespace MountMove
 		Skeleton    s = body(a_t);
 		const Frame f = a_move.At(a_t);
 		Posed       out;
-		out.armShort = Hands(s, a_move, a_bike, BodyUp(a_move, a_ground, a_t), a_t);
+		out.armShort = Hands(s, a_move, a_bike, BodyUp(a_move, a_ground, a_t), a_t, a_drawn);
 
 		// where the ball of that foot stands in one of its steps
 		const auto spot = [&](const Stand& a_step, int a_i) {

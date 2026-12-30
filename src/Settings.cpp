@@ -294,7 +294,19 @@ void Settings::Load()
 		}
 	}
 	fpLookSideDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonLookSideDeg", d.fpLookSideDeg), 0.0f, 90.0f);
-	fpLookSideDownDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonLookSideDownDeg", d.fpLookSideDownDeg), 0.0f, 90.0f);
+	{
+		// build 236: 23 instead of 30, under a new name: every ini has the old one in it, with the 30 the plugin wrote. Another value there is one
+		// somebody chose, and is taken over
+		constexpr const char* kOld = "FirstPersonLookSideDownDeg";
+		float                 start = d.fpLookSideDownDeg;
+		if (Platform::IniHasKey(f, "Camera", kOld)) {
+			if (const float old = ReadFloat(f, "Camera", kOld, 30.0f); old != 30.0f) {
+				start = old;
+			}
+			Platform::IniRemove(f, "Camera", kOld);
+		}
+		fpLookSideDownDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonLookSideAllDownDeg", start), 0.0f, 90.0f);
+	}
 	fpLookDownDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonLookDownDeg", d.fpLookDownDeg), 0.0f, 80.0f);
 	fpLookUpDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonLookUpDeg", d.fpLookUpDeg), 0.0f, 80.0f);
 	fpStartDownDeg = std::clamp(ReadFloat(f, "Camera", "FirstPersonStartDownDeg", d.fpStartDownDeg), -80.0f, 80.0f);
@@ -364,6 +376,7 @@ void Settings::Load()
 	crashDamage = ReadFloat(f, "Wear", "CrashDamage", d.crashDamage);
 	hitDamage = std::clamp(ReadFloat(f, "Ride", "HitDamage", d.hitDamage), 0.0f, 20.0f);  // build 157
 	passenger = ReadInt(f, "Ride", "Passenger", d.passenger ? 1 : 0) != 0;  // build 158
+	companionsStayOut = ReadInt(f, "Ride", "CompanionsStayOut", d.companionsStayOut ? 1 : 0) != 0;  // build 238
 	footDownTiltDeg = std::clamp(ReadFloat(f, "Ride", "FootDownTiltDeg", d.footDownTiltDeg), 0.0f, 12.0f);  // build 160; below about 2 her foot doesn't reach level ground
 	wheelsOldKm = ReadFloat(f, "Wear", "WheelsOldKm", d.wheelsOldKm);
 	wheelsPreWarKm = ReadFloat(f, "Wear", "WheelsPreWarKm", d.wheelsPreWarKm);
@@ -478,7 +491,7 @@ void Settings::LogValues() const
 		tyreSoundEnabled, tyreSquealID, tyreSquealAttenuation, tyreDirtID, tyreDirtAttenuation, tyreMinKmh, tyreSlideMS);
 	REX::INFO("  sound in the air {}: after {} s off the ground, revs climb {}/s and fall {}/s with the throttle; landing pulls them back at {}/s for {} s; landing chirp {}: revs {} of their range off, {} s",
 		soundAirRevs, soundAirDelaySec, soundAirRiseRate, soundAirFallRate, soundLandRate, soundLandSec, landingChirp, landingChirpMinGap, landingChirpSec);
-	REX::INFO("  wear: crash damage x{}, wheels last {:.0f} km (old) / {:.0f} km (pre-war), less with burnouts and slides (build 216); enemies ridden into: damage x{}; her companion rides along: {}; at a stop the bike tips {} deg, a foot on the ground", crashDamage, wheelsOldKm / TyreWear::kRolling, wheelsPreWarKm / TyreWear::kRolling, hitDamage, passenger ? "yes" : "no", footDownTiltDeg);
+	REX::INFO("  wear: crash damage x{}, wheels last {:.0f} km (old) / {:.0f} km (pre-war), less with burnouts and slides (build 216); enemies ridden into: damage x{}; her companion rides along: {}; while she rides her companions {}; at a stop the bike tips {} deg, a foot on the ground", crashDamage, wheelsOldKm / TyreWear::kRolling, wheelsPreWarKm / TyreWear::kRolling, hitDamage, passenger ? "yes" : "no", companionsStayOut ? "stay out of fights" : "fight as they like", footDownTiltDeg);
 	REX::INFO("  headlight: reach x{}", headlightReach);
 	REX::INFO("  debug: renderMethod {} rayLayer {} gamepad {} renderTranspose {} crash log {} test tools {}", renderMethod, rayLayer, useGamepad, renderTranspose, crashLog, testTools);
 	REX::INFO("  ride recorder {}: key {:X} saves the last {} s; automatic saves {} when a body point moves more than {} units in a frame ({} s before, {} s after, at most {}, {} s apart)",

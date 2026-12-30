@@ -7,6 +7,7 @@
 
 // Build 225 (Arli, 2026-12-28): the distance ridden is counted, and at some distances she gets a perk, a hidden surprise: only a note in the corner of
 // the screen, and the perk in the Pip-Boy (RidePerks.cpp). Nothing tells beforehand. Everyone starts at zero: up to build 224 nothing counted it.
+// Build 235: at 20 and 50 miles instead of 50 and 150: in normal play about one mile is ridden in an hour, so the second took some 135 hours.
 // Numbers only; tested by tools\simtest\distance.cpp.
 namespace Distance
 {
@@ -21,10 +22,10 @@ namespace Distance
 		const char* about;  // in the Pip-Boy
 	};
 	inline constexpr std::array<Kind, kPerks> kKinds{ {
-		{ "Roadside Assistance", 50.0, "New perk: Roadside Assistance. Emergency Recovery is ready again after 12 hours",
-			"You've ridden your motorcycle for 50 miles. Emergency Recovery is ready again after 12 hours instead of 24." },
-		{ "Rolling Stone", 150.0, "New perk: Rolling Stone. Riding wears your wheels half as fast",
-			"You've ridden your motorcycle for 150 miles. Riding wears its wheels half as fast." },
+		{ "Roadside Assistance", 20.0, "New perk: Roadside Assistance. Emergency Recovery is ready again after 12 hours",
+			"You've ridden your motorcycle for 20 miles. Emergency Recovery is ready again after 12 hours instead of 24." },
+		{ "Rolling Stone", 50.0, "New perk: Rolling Stone. Riding wears your wheels half as fast",
+			"You've ridden your motorcycle for 50 miles. Riding wears its wheels half as fast." },
 	} };
 
 	inline constexpr double kMetresPerMile = 1609.344;

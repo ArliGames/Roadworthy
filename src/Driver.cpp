@@ -49,6 +49,8 @@
 #include "EngineNoise.h"
 #include "Rumble.h"
 #include "Saddlebags.h"
+#include "SideStand.h"
+#include "StayOut.h"
 
 #include "RE/B/BSFadeNode.h"
 #include "RE/B/bhkCharacterController.h"
@@ -417,6 +419,7 @@ namespace Driver
 			struct Mounting
 			{
 				const MountMove::Move* move{ nullptr };  // one of the three; nullptr = she isn't getting on
+				int                    way{ -1 };        // which one (MountMove::Way)
 				MountMove::Ground      ground{};
 				float                  t{ 0.0f };
 				float                  legShort{ 0.0f }, armShort{ 0.0f };
@@ -604,6 +607,7 @@ namespace Driver
 				RE::NiAVObject* forkLower{ nullptr };
 				RE::NiAVObject* frontWheel{ nullptr };
 				RE::NiAVObject* rearWheel{ nullptr };
+				RE::NiAVObject* stand{ nullptr };               // build 234: the side stand, if this mesh has one that moves
 				RE::NiPoint3    forkLowerT, rearWheelT, forkT;  // where they are in the mesh (RestPlaces)
 				bool            found{ false };
 				float           spinF{ 0.0f }, spinR{ 0.0f };  // rad
@@ -864,6 +868,12 @@ namespace Driver
 				double          since{ 0.0 };
 				bool            said{ false };
 			} stand;
+			struct Parked
+			{
+				SideStand::Stand stand;
+				Vec3             at;             // where the bike was in the last frame (m)
+				bool             known{ false };
+			} parked;  // build 234: on its side stand (SideStand.h)
 			// build 158: who rides behind her (Passenger.h). Nothing of it is saved, and nothing is set on them
 			struct
 			{
@@ -882,6 +892,21 @@ namespace Driver
 				std::string     said;         // why someone near didn't get on, as last logged
 				std::uint32_t   noBody{ 0 };  // who can't sit there (another body), not asked again
 			} passenger;
+			// build 238: who travels with her, out of every fight while she rides (StayOut.h)
+			struct Company
+			{
+				struct One
+				{
+					std::string      name;
+					StayOut::KeepsUp keeps;
+					double           stopped{ 0.0 }, next{ 0.0 };
+					bool             told{ false }, isDown{ false }, down{ false };
+				};
+				bool                         on{ false };
+				double                       next{ 0.0 };
+				int                          lines{ 0 };
+				std::map<std::uint32_t, One> who;  // by FormID, this ride
+			} company;
 			bool          hudOn{ false };
 			std::uint32_t hudFloor{ 0 }, hudSweep{ 0 }, hudLift{ 0 }, hudWall{ 0 };  // totals since the readout was turned on
 			double        lastHudTime{ 0.0 };
@@ -2204,6 +2229,8 @@ namespace Driver
 		void UpdateRumble(float a_dt, int a_steps);  // build 198
 		void UpdateNoise(float a_dt);  // build 211
 		void WatchListeners(double a_now);  // build 212
+		void UpdateCompanions(double a_now);  // build 238
+		void LetCompanionsFight(const char* a_why);
 		std::string NameOf(RE::Actor* a_who);
 		void FlameOff(const char* a_why);
 		namespace Handlebar1st
@@ -3749,6 +3776,7 @@ namespace Driver
 
 			UpdateMountMove(frameDt);  // build 179
 			WatchListeners(now);       // build 212, only the log
+			UpdateCompanions(now);     // build 238
 			// Activate on the bike (from the event sink): get on
 			if (s.mountRequested.exchange(false) && !s.riding && cfg.activateToRide && !s.waitingFor3D && CrateRef() &&
 				now - s.lastDismount > 0.75) {
@@ -4720,6 +4748,17 @@ namespace Driver
 			return x;
 		}
 
+		// Build 234: the same from the physics alone, for a model that hasn't been put there yet
+		Rider::Xf BalancedBike()
+		{
+			const auto& v = S().vehicle;
+			const Mat3  R = BodyRotation(v.BalancedRotation());
+			Rider::Xf   x;
+			x.R = ModelRotation(R);
+			x.t = (v.BalancedPosition() + R * Vec3{ 0, 0, Cfg().visualOffsetZ }) * kUnitsPerMetre;
+			return x;
+		}
+
 		// Whether there is room to get on this way (build 181: or off): ground under each of her steps, near enough to where the bike's wheels stand (a_ground: how high, units), and
 		// nothing solid where she starts, between there and the seat, or over her head. Why not, or nothing.
 		const char* NoRoomToGetOn(const MountMove::Move& a_move, const Rider::Xf& a_bike, MountMove::Ground& a_ground)
@@ -4784,7 +4823,7 @@ namespace Driver
 			if (!Holotape::MountAnimations() || !Cfg().poseEnabled || !root || !MountMove::Get(0)) {
 				return false;
 			}
-			const auto  bike = ToXf(root->world);
+			const auto  bike = UprightBike(root);  // build 234: parked it leans on its stand
 			const Vec3  her = bike.R.Transposed() * (a_her * kUnitsPerMetre - bike.t) / (bike.s != 0.0f ? bike.s : 1.0f) / kUnitsPerMetre;
 			std::string said;
 			for (const int way : MountMove::Order(-her.x, -her.y)) {
@@ -4796,6 +4835,7 @@ namespace Driver
 				}
 				const bool fights = Player()->IsInCombat();  // build 209 (Arli): as fast as getting off then
 				s.mount.move = &move;
+				s.mount.way = way;
 				s.mount.ground = ground;
 				s.mount.rate = fights ? MountMove::kInAFight : 1.0f;
 				std::string high;
@@ -4862,6 +4902,7 @@ namespace Driver
 				const bool fights = Player()->IsInCombat();
 				s.mount = {};
 				s.mount.move = &move;
+				s.mount.way = way;
 				s.mount.ground = ground;
 				s.mount.off = true;
 				s.mount.why = a_why;
@@ -5154,8 +5195,11 @@ namespace Driver
 					pz.pose = r.local;
 					if (auto& m = s.mount; m.move) {  // build 179: she is still getting on (or, build 181, off)
 						MountMove::Posed on;
+						const auto       upright = UprightBike(bikeRoot);
+						// build 234: the bike leans on its stand, or comes up from it, with the bars turned: her hands stay on it as it is drawn
+						const MountMove::Drawn  drawn{ bike, fork, forkBase };
+						const MountMove::Drawn* leans = split && s.parked.stand.stands.ok ? &drawn : nullptr;
 						if (m.off) {  // build 181: getting off, into the pose the game has her in, there where she'll stand
-							const auto upright = UprightBike(bikeRoot);
 							const Mat3 heading = Quat::AxisAngle({ 0, 0, 1 }, -player->data.angle.z).ToMat3();
 							MountMove::Standing there;
 							there.root.R = heading * rel.R;
@@ -5172,9 +5216,10 @@ namespace Driver
 									m.footDown = true;
 								}
 							}
-							on = MountMove::PoseOff(sk, *m.move, m.ground, m.t, upright, r.local, there, m.footDown ? &m.foot : nullptr);
+							on = MountMove::PoseOff(sk, *m.move, m.ground, m.t, upright, r.local, there, m.footDown ? &m.foot : nullptr, leans);
 						} else {
-							on = MountMove::Pose(sk, *m.move, m.ground, m.t, bike, r.local);
+							const bool onStand = s.parked.stand.Lean() != 0.0f;  // (a foot goes down only once it's up from it)
+							on = MountMove::Pose(sk, *m.move, m.ground, m.t, onStand ? upright : bike, r.local, leans);
 						}
 						pz.pose = on.local;
 						PoseToes(on.toe, on.toeShare);
@@ -5590,6 +5635,58 @@ namespace Driver
 			s.stand.saw[a_side] = a_spot;
 		}
 
+		// ------------------------------------------------------------------ parked on its side stand (build 234, SideStand.h)
+
+		// the ground where its sole goes, as the bike sees it standing upright there
+		SideStand::Ground LookUnderStand()
+		{
+			const auto bike = BalancedBike();
+			const auto at = [&](float a_z) { return Apply(bike, { SideStand::kSpotX, SideStand::kSpotY, a_z }) / kUnitsPerMetre; };
+			const auto ground = CastRay(at(30.0f), at(-22.0f));
+			if (!ground.hit.hit) {
+				return {};
+			}
+			const Mat3 back = bike.R.Transposed();
+			const Vec3 up = ground.hit.normal.Length() > 0.5f ? ground.hit.normal.Normalized() : Vec3{ 0, 0, 1 };
+			const Vec3 n = back * up;
+			return { true, (back * (ground.hit.point * kUnitsPerMetre - bike.t)).z, n.z > 0.2f ? -n.x / n.z : 0.0f, up.z };
+		}
+
+		// each frame: whether it stands on it, goes onto it or comes off it
+		void UpdateSideStand(float a_dt)
+		{
+			auto&       s = S();
+			auto&       p = s.parked;
+			const auto  ref = CrateRef();
+			const auto  root = ref ? ref->Get3D() : nullptr;
+			const auto& v = s.vehicle;
+			const Vec3  at = v.BalancedPosition();
+			const Vec3  speed = v.Velocity();
+			const bool  allDown = v.WheelsInContact() >= v.NumWheels();
+			SideStand::Now now;
+			now.ridden = s.riding;
+			now.way = GettingOnOrOff() ? s.mount.way : -1;
+			now.off = GettingOff();
+			now.t = s.mount.t;
+			now.still = !s.awake || v.IsResting();
+			now.touches = !s.awake || (allDown && std::fabs(speed.z) < 0.1f);
+			now.moves = s.awake && (std::hypot(speed.x, speed.y) > 0.25f || v.WheelsInContact() == 0);
+			now.placed = !s.riding && (!p.known || (at - p.at).Length() > 0.5f + 2.0f * speed.Length() * a_dt);
+			now.wait = s.repair.on;
+			now.hasStand = root && Cfg().animateParts && (s.parts.root != root || (s.parts.found && s.parts.stand));  // (a new model is looked through right after this)
+			p.at = at;
+			p.known = true;
+			SideStand::Ground ground;
+			p.stand.Update(now, a_dt, [&] { return ground = LookUnderStand(); });
+			if (p.stand.looks && !p.stand.told && (p.stand.stands.ok || ground.seen)) {
+				p.stand.told = true;
+				const auto& on = p.stand.stands;
+				REX::INFO("side stand: {}; the ground there {:+.0f} cm against the wheels', rising {:.0f} % to the left", on.ok ? std::format("the bike leans {:.1f} deg on it, {:.1f} deg out{}{}", on.leanDeg, on.splayDeg,
+					on.over == 0.0f ? "" : std::format(", its foot {:.1f} cm {} the ground", std::fabs(on.over) / kUnitsPerMetre * 100.0f, on.over > 0.0f ? "over" : "in"),
+					s.riding ? ", as she gets off" : p.stand.Parked() ? ", at once" : "") : "no place for it here, the bike stands upright", ground.high / kUnitsPerMetre * 100.0f, ground.slope * 100.0f);
+			}
+		}
+
 		// each frame after the bike's step and before it's drawn: the foot down or up, and the bike's tilt with it
 		void UpdateStand(float a_dt, double a_now, const Moto::DriveInput& a_input, int a_steps)
 		{
@@ -5597,8 +5694,12 @@ namespace Driver
 			auto&       f = s.stand;
 			const float tilt = Cfg().footDownTiltDeg;
 			f.stepped = s.riding && (f.stepped || a_steps > 0);
+			UpdateSideStand(a_dt);
+			const auto& parked = s.parked.stand;
 			if (GettingOff()) {  // build 181: a foot that is down stays where it is, she stands up on it; the bike comes upright under her as she goes over into the movement
-				s.vehicle.SetStandTilt(f.foot.Tilt(tilt) * MountMove::Over(*s.mount.move, s.mount.t));
+				const float foot = f.foot.Tilt(tilt);
+				// build 234: ... or, already over to the left, it goes from there onto its stand
+				s.vehicle.SetStandTilt(foot * (foot > 0.0f && parked.stands.ok ? 1.0f - parked.Over() : MountMove::Over(*s.mount.move, s.mount.t)) + parked.Lean());
 				return;
 			}
 			FootDown::Now now;
@@ -5614,7 +5715,7 @@ namespace Driver
 			const bool  wasPlanted = f.foot.planted;
 			const float pushed = f.foot.pushed;
 			f.foot.Update(now, a_dt, s.vehicle.SpeedMS() > 0.02f, LookAtSpot);
-			s.vehicle.SetStandTilt(f.foot.Tilt(tilt));
+			s.vehicle.SetStandTilt(f.foot.Tilt(tilt) + parked.Lean());
 			if (f.foot.side < 0) {
 				f.have = false;
 			}
@@ -6139,13 +6240,14 @@ namespace Driver
 				return;
 			}
 			if (root != p.root) {
-				static const RE::BSFixedString nFork("MC_Fork"), nLower("MC_ForkLower"), nFront("MC_FrontWheel"), nRear("MC_RearWheel");
+				static const RE::BSFixedString nFork("MC_Fork"), nLower("MC_ForkLower"), nFront("MC_FrontWheel"), nRear("MC_RearWheel"), nStand("MC_Stand");
 				p = {};
 				p.root = root;
 				p.fork = root->GetObjectByName(nFork);
 				p.forkLower = root->GetObjectByName(nLower);
 				p.frontWheel = root->GetObjectByName(nFront);
 				p.rearWheel = root->GetObjectByName(nRear);
+				p.stand = root->GetObjectByName(nStand);  // build 234 (tools\nifsplit\add_stand.py)
 				p.found = p.fork && p.forkLower && p.frontWheel && p.rearWheel;
 				if (p.found) {
 					// Build 167: where the parts are in the mesh, taken once, from the first model of the bike in this run of the game, before anything
@@ -6165,8 +6267,7 @@ namespace Driver
 					p.forkT = rest.fork;
 					p.rearWheelT = rest.rearWheel;
 				}
-				REX::INFO("bike parts: {}", p.found ? "fork, fork slider and both wheels found (animated)" :
-				                                      "not found (vanilla mesh: nothing to animate)");
+				REX::INFO("bike parts: {}{}", p.found ? "fork, fork slider and both wheels found (animated)" : "not found (vanilla mesh: nothing to animate)", p.stand ? ", and the side stand" : "");
 			}
 			if (!p.found || !cfg.animateParts) {
 				return;
@@ -6204,7 +6305,8 @@ namespace Driver
 			// steering: turning the bars about the raked axis by t turns the road wheel by about t * cos(rake). Build 103: the angle
 			// at the moment the body is drawn (between the last two physics steps, as a_pos and a_rot), not the last step's.
 			const float maxT = cfg.steerVisualMaxDeg * 0.017453293f;
-			const float steer = std::clamp(s.vehicle.RenderSteerAngle() * cfg.steerVisualScale / cosR, -maxT, maxT);
+			const auto& parked = s.parked.stand;  // build 234: on its stand the bars are turned to the left
+			const float steer = std::lerp(std::clamp(s.vehicle.RenderSteerAngle() * cfg.steerVisualScale / cosR, -maxT, maxT), SideStand::kBarsDeg * SideStand::kRad, parked.Bars());
 			const Vec3  axis{ 0.0f, std::sin(rake), std::cos(rake) };  // up the steering head, model frame
 			p.steer = steer;
 
@@ -6214,6 +6316,9 @@ namespace Driver
 			p.frontWheel->local.rotate = StoredLocal(RotX(p.spinF));
 			p.rearWheel->local.rotate = StoredLocal(RotX(p.spinR));
 			p.rearWheel->local.translate = { p.rearWheelT.x, p.rearWheelT.y, p.rearWheelT.z + p.offR * kUnitsPerMetre };
+			if (p.stand) {
+				p.stand->local.rotate = StoredLocal(SideStand::Turn(parked.Out(), parked.stands.splayDeg));
+			}
 		}
 
 		// pushes the parts' new local transforms into their world transforms (after the root is placed)
@@ -6223,8 +6328,8 @@ namespace Driver
 			if (!p.found || !Cfg().animateParts) {
 				return;
 			}
-			for (auto node : { p.fork, p.rearWheel }) {
-				if (node->parent) {
+			for (auto node : { p.fork, p.rearWheel, p.stand }) {
+				if (node && node->parent) {
 					PropagateWorld(node, node->parent->world, Cfg().renderTranspose);
 				}
 			}
@@ -6547,7 +6652,7 @@ namespace Driver
 			}
 			++h.ticks;
 			constexpr float kNear = 850.0f;  // units; the sound is gone at 800
-			constexpr int   kDown = 800;     // how much it is turned down, hundredths of a dB
+			constexpr int   kDown = 1100;    // how much it is turned down, hundredths of a dB (build 233: 3 dB more than in 232, Arli)
 			const auto      bike3D = a_ref->Get3D();
 			const auto      player = Player();
 			if (!cfg.soundEnabled || h.failed || !bike3D || !player || s.vehicle.SpeedMS() > 1.0f || player->GetPosition().GetDistance(a_ref->GetPosition()) > kNear) {
@@ -8434,6 +8539,7 @@ namespace Driver
 				{ "MC_ForkShape", kFork }, { "MC_ForkLowerShape", kFork },
 				{ "MC_FrontWheelShape", kWheels }, { "MC_RearWheelShape", kWheels },
 				{ "MC_RearFender", kPanels }, { "MC_FrontLampMount", kFork }, { "MC_AxleEnds", kWheels },  // build 224 (tools\nifsplit\add_fenders.py)
+				{ "MC_StandShape", kFrame },  // build 234 (add_stand.py)
 			};
 			// build 224: what is seen with the rear or the front fender on, and what without it (hidden in the mesh)
 			struct WithFender
@@ -9792,6 +9898,176 @@ namespace Driver
 			p = {};
 			p.noBody = noBody;
 			p.notBefore = Platform::NowSeconds() + Passenger::kAgainSec;
+		}
+
+		// ------------------------------------------------------------------ her companions stay out of fights (build 238)
+		// Those who can't ride along (dogs, robots, super mutants, or anybody she leaves standing) fall behind the bike, end up in fights without her, go down, and
+		// on Survival the game sends a downed companion home once she is 143 m away (HC_ManagerScript). While she rides they neither begin nor join a fight, and
+		// nobody begins one with them; from the moment she is off the bike all is as it was. (Arli)
+		//
+		// Two of the game's own questions are answered for them; nothing is set on anyone, so nothing of it can be in a save:
+		// 1. Whoever is to be put into a fight, by whatever way (noticing an enemy, a hit, helping somebody, a script), goes through CCFD30 (ID 2231078). It first
+		//    asks whether that one is unconscious (D0AAC0, ID 2231928, what Actor.SetUnconscious sets), as nobody unconscious can fight. That one asking, and none
+		//    of the six others of the same question, is answered yes for her companions.
+		// 2. What somebody does about another they have noticed (attack, help, warn off, flee, report: D2D5C0, ID 2232240, asked by D2D210 only) comes to nothing
+		//    when one of the two is a companion of hers and the other isn't herself. Without this they would stop and stare the enemy down instead of fighting,
+		//    and enemies would go for them. (The game has such a rule itself: nobody begins a fight with a companion over 57 m from her, D2C4E0.)
+		// A fight one of them is in as she gets on is ended once, by what Actor.StopCombat does (ID 2251666). Whoever is after them already may go on hitting them.
+		//
+		// The questions come from any thread: StayOut::List only holds numbers to compare. It is filled by the player's update, four times a second.
+		using CanFightAskFn = bool (*)(RE::AIProcess*);
+		using NoticedFn = bool (*)(const std::byte*);
+		CanFightAskFn              g_originalUnconsciousAsk{ nullptr };
+		NoticedFn                  g_originalNoticed{ nullptr };
+		StayOut::List              g_outOfFights;
+		std::atomic<std::uint32_t> g_keptOut{ 0 }, g_letBe{ 0 };  // how often each was answered, for the log
+
+		bool UnconsciousAskHook(RE::AIProcess* a_process)
+		{
+			if (g_outOfFights.HasProcess(reinterpret_cast<std::uint64_t>(a_process))) {
+				g_keptOut.fetch_add(1, std::memory_order_relaxed);
+				return true;
+			}
+			return g_originalUnconsciousAsk(a_process);
+		}
+
+		// a_knows: what one knows of another: +0x10 who, +0x14 whom (handles). True: nothing was done about it.
+		bool NoticedHook(const std::byte* a_knows)
+		{
+			std::uint32_t both[2];
+			std::memcpy(both, a_knows + 0x10, sizeof(both));
+			if (g_outOfFights.Between(both[0], both[1])) {
+				g_letBe.fetch_add(1, std::memory_order_relaxed);
+				return true;
+			}
+			return g_originalNoticed(a_knows);
+		}
+
+		void InstallStayOutHooks()
+		{
+			if (!Cfg().companionsStayOut) {
+				REX::INFO("companions: they fight as they like while she rides ([Ride] CompanionsStayOut=0)");
+				return;
+			}
+			const std::uintptr_t ask = Hooks::Place(2231078, 0xA0, 0x9D);
+			const std::uintptr_t noticed = Hooks::Place(2232232, 0x31, 0x31);
+			const bool           askOk = CallsTo(ask, REL::ID(2231928).address());
+			const bool           noticedOk = CallsTo(noticed, REL::ID(2232240).address());
+			auto&                tramp = REL::GetTrampoline();
+			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
+			if (!askOk || !noticedOk || tramp.free_size() < 32) {  // both or none: one alone would leave them staring at an enemy, or fighting
+				REX::ERROR("companions: they fight as they like while she rides (the game's questions at Fallout4.exe+{:X} {} and +{:X} {}, room {} bytes)", ask - base,
+					askOk ? "as expected" : "changed by something else", noticed - base, noticedOk ? "as expected" : "changed by something else", tramp.free_size());
+				return;
+			}
+			g_originalUnconsciousAsk = reinterpret_cast<CanFightAskFn>(tramp.write_call<5>(ask, reinterpret_cast<std::uintptr_t>(&UnconsciousAskHook)));
+			g_originalNoticed = reinterpret_cast<NoticedFn>(tramp.write_call<5>(noticed, reinterpret_cast<std::uintptr_t>(&NoticedHook)));
+			REX::INFO("companions: they stay out of fights while she rides (two of the game's questions, Fallout4.exe+{:X} and +{:X}, are answered for them meanwhile); trampoline room left {} bytes",
+				ask - base, noticed - base, tramp.free_size());
+		}
+
+		// the ride is over, or the world is: the game's questions are its own again
+		void LetCompanionsFight(const char* a_why)
+		{
+			auto& c = S().company;
+			g_outOfFights.Clear();
+			if (!c.on) {
+				return;
+			}
+			for (const auto& [id, one] : c.who) {
+				const auto& k = one.keeps;
+				REX::INFO("companions: {} ({:08X}) on this ride: {:.0f} s near enough to be there, {:.0f} s of them within {:.0f} m of her, {:.0f} s not there; at most {:.0f} m away, ran up to {:.0f} km/h, "
+						  "brought up by the game {} times{}{}",
+					one.name, id, k.there, k.nearHer, StayOut::KeepsUp::kNearM, k.gone, k.farthest, k.runMost * 3.6f, k.brought, one.stopped > 0.0 ? "; was in a fight as she got on" : "",
+					one.down ? "; went down" : "");
+			}
+			if (!c.who.empty()) {
+				REX::INFO("companions: out of fights until now ({}); kept out {} times, nothing came of {} noticings", a_why, g_keptOut.load(), g_letBe.load());
+			}
+			c = {};
+		}
+
+		void UpdateCompanions(double a_now)
+		{
+			auto& s = S();
+			auto& c = s.company;
+			if (!s.riding || !g_originalNoticed) {
+				if (c.on) {
+					LetCompanionsFight("she is off the bike");
+				}
+				return;
+			}
+			const auto her = Player();
+			const auto lists = RE::ProcessLists::GetSingleton();
+			if (!her || !lists || (c.on && a_now < c.next)) {
+				return;
+			}
+			if (!c.on) {
+				c = {};
+				c.on = true;
+				g_keptOut.store(0);
+				g_letBe.store(0);
+				auto handle = her->GetHandle();
+				g_outOfFights.Her(handle.get_handle());
+			}
+			c.next = a_now + StayOut::kLookSec;
+			const auto& at = her->data.location;
+			int         n = 0;
+			for (const auto& handle : lists->highActorHandles) {
+				const auto who = handle.get();
+				if (n >= StayOut::kMost) {
+					break;
+				}
+				// the game's mark for whoever travels with her (Actor.SetPlayerTeammate): Dogmeat, all companions, some during a quest. Not one who has turned on her.
+				if (!who || who.get() == her || !who->currentProcess || who->IsDead(false) || !(who->niFlags.flags >> 26 & 1) || who->GetHostileToActor(her)) {
+					continue;
+				}
+				g_outOfFights.Set(n++, reinterpret_cast<std::uint64_t>(who->currentProcess), RE::ActorHandle(handle).get_handle());
+				const bool fresh = !c.who.contains(who->GetFormID());
+				auto&      one = c.who[who->GetFormID()];
+				const bool fights = who->IsInCombat();
+				if (fresh) {
+					one.name = NameOf(who.get());
+					REX::INFO("companions: {} ({:08X}), {:.0f} m away, stays out of fights while she rides", one.name, who->GetFormID(), at.GetDistance(who->data.location) / kUnitsPerMetre);
+				}
+				if (fights && one.stopped == 0.0) {
+					using stop_t = void (*)(void*, std::uint32_t, RE::Actor*);
+					static REL::Relocation<stop_t> stop{ REL::ID(2251666) };  // what Actor.StopCombat does; its first two are the script's, not used
+					stop(nullptr, 0, who.get());
+					one.stopped = a_now;
+					REX::INFO("companions: {} was in a fight: told to stop", one.name);
+				} else if (one.stopped > 0.0 && !one.told && (!fights || a_now - one.stopped > 5.0)) {
+					one.told = true;
+					if (fights) {
+						REX::WARN("companions: {} still fights 5 s after being told to stop", one.name);
+					} else {
+						REX::INFO("companions: {} is out of it after {:.1f} s", one.name, a_now - one.stopped);
+					}
+				}
+				if (const bool down = !OnTheirFeet(who.get()); down != one.isDown) {
+					one.isDown = down;
+					one.down |= down;
+					REX::INFO("companions: {} {}, {:.0f} m from her", one.name, down ? "is down" : "is up again", at.GetDistance(who->data.location) / kUnitsPerMetre);
+				}
+				if (who.get() == g_passenger.load(std::memory_order_acquire)) {
+					continue;  // sits behind her
+				}
+				const auto  feet = who->data.location;
+				const float away = at.GetDistance(feet) / kUnitsPerMetre;
+				if (one.keeps.Look(a_now, feet.x / kUnitsPerMetre, feet.y / kUnitsPerMetre, feet.z / kUnitsPerMetre, away) && c.lines < 300) {
+					++c.lines;
+					REX::INFO("companions: {} was brought up by the game, from {:.0f} m away to {:.0f} m; she rides {:.0f} km/h", one.name, one.keeps.from, away, s.vehicle.SpeedMS() * 3.6f);
+				}
+				if (Cfg().testTools && a_now >= one.next && c.lines < 300) {  // what build 239, keeping up, is to be made from
+					one.next = a_now + 3.0;
+					++c.lines;
+					REX::INFO("companions: {} {:.0f} m away, going {:.0f} km/h{}{}; she rides {:.0f} km/h and the game takes her for {:.0f} km/h", one.name, away, one.keeps.run * 3.6f,
+						fights ? ", fighting" : "", who->GetWeaponMagicDrawn() ? ", weapon out" : "", s.vehicle.SpeedMS() * 3.6f, her->DoGetMovementSpeed() / kUnitsPerMetre * 3.6f);
+				}
+			}
+			for (; n < StayOut::kMost; ++n) {
+				g_outOfFights.Set(n, 0, 0);
+			}
 		}
 
 		// ------------------------------------------------------------------ build 99: the camera's question whether it is inside her
@@ -11820,7 +12096,8 @@ namespace Driver
 			const Mat3  R = BodyRotation(turned);
 			const Vec3  right = Vec3{ R.Col(0).x, R.Col(0).y, 0 }.Normalized();
 			const Vec3  fwd = Vec3{ R.Col(1).x, R.Col(1).y, 0 }.Normalized();
-			const Vec3  bike = ToMetres(a_bike->GetPosition());
+			// (build 234: on its stand the engine, about 40 units up, is that much further to the left)
+			const Vec3  bike = ToMetres(a_bike->GetPosition()) - right * (std::sin(S().parked.stand.Lean()) * 40.0f / kUnitsPerMetre);
 			const Vec3  her = ToMetres(Player()->GetPosition());
 			const float beside = VMath::Dot(her - bike, right) * kUnitsPerMetre;  // + = on its right
 			for (const bool left : { beside < 0.0f, beside >= 0.0f }) {
@@ -11868,7 +12145,8 @@ namespace Driver
 			const Vec3  fwd{ std::sin(h) * std::cos(kDown), std::cos(h) * std::cos(kDown), -std::sin(kDown) };
 			const Vec3  right{ std::cos(h), -std::sin(h), 0.0f };
 			const Vec3  up = VMath::Cross(right, fwd);
-			const Vec3  middle = ToMetres(a_bike->GetPosition()) + Vec3{ 0, 0, kMiddle / kUnitsPerMetre };
+			const Vec3  bikeRight = BodyRotation(S().vehicle.BalancedRotation()).Col(0);
+			const Vec3  middle = ToMetres(a_bike->GetPosition()) + (Vec3{ 0, 0, kMiddle } - bikeRight * (std::sin(S().parked.stand.Lean()) * kMiddle)) / kUnitsPerMetre;  // build 234: leaning
 			const Vec3  back = (up * kAbove - right * aside - fwd * away) / kUnitsPerMetre;
 			const float full = back.Length();
 			const Vec3  dir = back / full;
@@ -12507,6 +12785,7 @@ namespace Driver
 		InstallAutoDoorAskHook();      // build 178
 		InstallLookAfterDrawing();  // build 90
 		InstallPassengerHook();     // build 158
+		InstallStayOutHooks();      // build 238
 		Saddlebags::Install();      // build 184
 		MapMarker::Install(&Bike);   // build 110
 		RidePerks::Install();        // build 225
@@ -12536,6 +12815,7 @@ namespace Driver
 				s.riding = false;
 			}
 			ForgetPassenger(a_why);  // build 158
+			LetCompanionsFight(a_why);  // build 238
 			s.passenger.noBody = 0;
 			ModifyMenu::Close(a_why);
 			LampOff(a_why);
@@ -12560,6 +12840,7 @@ namespace Driver
 			s.tyre.air = 0.0f;
 			s.pose = {};
 			s.stand = {};  // build 160
+			s.parked = {};  // build 234
 			s.vehicle.SetStandTilt(0.0f);
 			s.crate.reset();  // don't touch references while a load or a new game is starting
 			s.rayLayer = Cfg().rayLayer;

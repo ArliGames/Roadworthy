@@ -24,6 +24,7 @@ namespace Platform
 	bool        IniHasKey(const std::string& a_file, const char* a_section, const char* a_key);
 	std::string IniRead(const std::string& a_file, const char* a_section, const char* a_key, const std::string& a_default);
 	void        IniWrite(const std::string& a_file, const char* a_section, const char* a_key, const std::string& a_value);
+	void        IniRemove(const std::string& a_file, const char* a_section, const char* a_key);
 
 	struct Pad
 	{

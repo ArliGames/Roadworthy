@@ -85,8 +85,15 @@ namespace MountMove
 		float                                    toeShare{ 1.0f };  // how much of them: the rest is the game's
 		float                                    legShort{ 0.0f }, armShort{ 0.0f };  // units
 	};
-	// a_skel: her skeleton as it is (the root and every bone's place against its parent); a_bike: the bike's model in the world; a_riding: the riding pose at this moment
-	Posed Pose(Rider::Skeleton a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding);
+	// Build 234: the bike as it is drawn, leaning on its stand with the bars turned, while a_bike stands upright: her hands go with what they hold (SideStand.h)
+	struct Drawn
+	{
+		Rider::Xf bike;      // the model in the world
+		Rider::Xf fork;      // the part the bars belong to
+		Vec3      forkBase;  // and where that is in the model
+	};
+	// a_skel: her skeleton as it is (the root and every bone's place against its parent); a_bike: the bike's model in the world, upright; a_riding: the riding pose at this moment
+	Posed Pose(Rider::Skeleton a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Drawn* a_drawn = nullptr);
 
 	// ------------------------------------------------------------------ getting off (build 181)
 	inline constexpr float kStands = 0.4f;     // s: the last of it goes over into the pose the game has her stand in there
@@ -102,5 +109,5 @@ namespace MountMove
 	// the ball of a foot in a pose
 	Vec3 Ball(const Rider::Skeleton& a_skel, int a_side);
 	// a_t goes from the movement's length down to 0. a_bike: upright, whatever tilt it is drawn with; a_foot: the ball of the foot she stands up on, in the bike's model, if it is on the ground already
-	Posed PoseOff(const Rider::Skeleton& a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Standing& a_standing, const Vec3* a_foot);
+	Posed PoseOff(const Rider::Skeleton& a_skel, const Move& a_move, const Ground& a_ground, float a_t, const Rider::Xf& a_bike, const std::array<Rider::Xf, Rider::kBoneCount>& a_riding, const Standing& a_standing, const Vec3* a_foot, const Drawn* a_drawn = nullptr);
 }

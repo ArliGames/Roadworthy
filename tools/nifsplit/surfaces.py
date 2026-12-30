@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from to_scene import model
 PARTS = {'MC_BodyPanels': 0, 'MC_ForkLowerPanels': 0, 'MC_BodyTrim': 1, 'MC_ForkLowerTrim': 1, 'MC_BodyEngine': 2, 'MC_BodyFrame': 3, 'MC_ForkShape': 4, 'MC_ForkLowerShape': 4,
          'MC_FrontWheelShape': 5, 'MC_RearWheelShape': 5,
-         'MC_RearFender': 0, 'MC_FrontLampMount': 4}                       # BikeLook::Part; the shapes as in Driver.cpp's kShapes
+         'MC_RearFender': 0, 'MC_FrontLampMount': 4, 'MC_StandShape': 3}                       # BikeLook::Part; the shapes as in Driver.cpp's kShapes
 FENDER = {'MC_RearFender': 0, 'MC_ForkLowerPanels': 1, 'MC_ForkLowerTrim': 1, 'MC_FrontLampMount': 1}      # Fenders::Which
 if __name__ == "__main__":
     corner = {}; tris = [[] for _ in range(6)]; last = {}; seen = set()

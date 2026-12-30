@@ -72,6 +72,11 @@ namespace Platform
 		::WritePrivateProfileStringA(a_section, a_key, a_value.c_str(), a_file.c_str());
 	}
 
+	void IniRemove(const std::string& a_file, const char* a_section, const char* a_key)
+	{
+		::WritePrivateProfileStringA(a_section, a_key, nullptr, a_file.c_str());
+	}
+
 	namespace
 	{
 		using GetState = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);

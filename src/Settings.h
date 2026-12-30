@@ -192,7 +192,8 @@ struct Settings
 	// riding seen through her own eyes (build 79): how far she can look, from her head (almost level on level ground since
 	// build 79b; build 79 had it about 5 deg down, with 35 and 50)
 	float fpLookSideDeg{ 65.0f };      // build 104: 65 and 30 (Arli's ini trial, 2026-12-16: "The INI positions seem fine"); were 90 and 55
-	float fpLookSideDownDeg{ 30.0f };  // build 81b: how far aside looking all the way down (narrowing from fpLookSideDeg looking level), so the
+	float fpLookSideDownDeg{ 23.0f };  // build 236: 23 (30 up to 235: some first-person sleeves end nearer the hand than the vault suit's, and at full lock their
+	                                   // open end showed; now only a corner of it, Arli: "doesn't need the open arm completely out of the picture"). Build 81b: how far aside looking all the way down (narrowing from fpLookSideDeg looking level), so the
 	                                   // open ends of her first-person sleeves stay out of view (LookLimit.h; open_ends.py: with 65 and 30 none
 	                                   // shows with the bars at full lock; 55 left one at full lock); 90 = as up to build 81
 	float fpLookDownDeg{ 39.0f };
@@ -282,6 +283,7 @@ struct Settings
 	float crashDamage{ 1.0f };       // times that; 0 = crashes and landings do nothing
 	float footDownTiltDeg{ 6.0f };   // build 160: how far the bike tips at a stop, her foot on the ground (Arli: "Build it at 6°"); 0 = off, both feet stay on the pegs
 	bool  passenger{ true };         // build 158: her companion rides along behind her (read at start too: 0 = the game is left as it is)
+	bool  companionsStayOut{ true }; // build 238: who travels with her stays out of every fight while she rides (StayOut.h); read at start too: 0 = the game is left as it is
 	float hitDamage{ 1.0f };         // build 157: what riding into an enemy does to it, times this; 0 = she rides through everyone, as before
 	float wheelsOldKm{ 75.0f };      // km of riding that wear a set of wheels out, 0 = they don't wear; since build 216 half as fast again, and more by spinning and sliding (TyreWear.h)
 	float wheelsPreWarKm{ 150.0f };
