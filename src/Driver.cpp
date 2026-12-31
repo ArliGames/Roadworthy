@@ -9048,13 +9048,17 @@ namespace Driver
 
 		// The game places the camera node inside its state update (GetTranslation is never called), so the camera root is
 		// moved itself. Its parent is the scene root (identity); otherwise shift by the world difference.
+		// Build 240: its place itself is written, no longer the way there from where the node was drawn. The two are the same only while the
+		// node is drawn where its own place says. Another mod may have moved the drawn one alone (Full Body First Person does, by the
+		// 12 forward and 6 up of its view), and then the view ended up as far off to the other side: the core went in beside its hole.
 		void MoveCameraRoot(RE::NiNode* a_root, const RE::NiPoint3& a_to)
 		{
-			const auto& w = a_root->world.translate;
-			const RE::NiPoint3 d{ a_to.x - w.x, a_to.y - w.y, a_to.z - w.z };
-			a_root->local.translate.x += d.x;
-			a_root->local.translate.y += d.y;
-			a_root->local.translate.z += d.z;
+			Vec3 to = FromNi(a_to);
+			if (a_root->parent) {  // it has one, standing at the world's own zero
+				const auto on = ToXf(a_root->parent->world);
+				to = on.R.Transposed() * (to - on.t) * (1.0f / on.s);
+			}
+			a_root->local.translate = { to.x, to.y, to.z };
 			RE::NiUpdateData ud{};
 			a_root->Update(ud);
 		}
@@ -9357,6 +9361,64 @@ namespace Driver
 			const auto base = REX::FModule::GetExecutingModule().GetBaseAddress();
 			REX::INFO("first person hooks: the look for sitting (Fallout4.exe+{:X}), the turn gate (+{:X}) and the pitch lock (+{:X}) taken over for riding seen through her eyes; looking round as on foot (her turn speed on foot over the frame's real time, now {:.4f} s; up and down x{} as fPitchSpeedRatio), back to the middle at {}/s",
 				look - base, yaw - base, pitch - base, *g_frameTimeReal, *g_pitchSpeedRatio, *g_sitBackRate);
+		}
+
+		// ------------------------------------------------------------------ build 239: her hands on the bike as wide as the world
+		// In first person the camera has two widths of view: the world's (PlayerCamera::worldFOV) and that of what she holds, her own arms
+		// (firstPersonFOV), drawn by a second camera (ID 2318293). As the game starts both are fDefault1stPersonFOV, so they are the same
+		// unless something sets one alone: the console's "fov 70 90" (the first number is the arms', the second the world's in first person)
+		// and the mods for the arms' width do. Then what we put on the bike, her arms and the handlebar's copy (build 80e), was drawn at
+		// another size than the bike: a second handlebar beside the bike's own, and a core that goes in beside the hole. (Build 80 took the
+		// two for always the same.) So the game's one question for the arms' width, asked as each frame's drawing is set up, is answered
+		// with the world's while they are on the bike. Nothing is set, so on foot, with a weapon and at the Pip-Boy everything stays as
+		// the player has it, and nothing of it is in the save.
+		using CameraWidthFn = float (*)(RE::PlayerCamera*);
+		CameraWidthFn     g_originalArmsWidth{ nullptr };
+		std::atomic<bool> g_armsOnBike{ false };  // her first-person arms are put where the bike is (NoteArmsOnBike, each frame's update)
+
+		float WorldWidth(RE::PlayerCamera* a_camera)
+		{
+			static REL::Relocation<CameraWidthFn> world{ REL::ID(2248398) };  // 1029EB0
+			return world(a_camera);
+		}
+
+		float ArmsWidthHook(RE::PlayerCamera* a_camera)
+		{
+			if (a_camera && g_armsOnBike.load(std::memory_order_relaxed) && a_camera->QCameraEquals(RE::CameraState::kFirstPerson)) {
+				return WorldWidth(a_camera);
+			}
+			return g_originalArmsWidth(a_camera);
+		}
+
+		void InstallArmsWidthHook()
+		{
+			const std::uintptr_t site = Hooks::Place(2228974, 0x3D1, 0x3DD);
+			const bool           asKnown = CallsTo(site, REL::ID(2248399).address());  // 1029F80
+			auto&                tramp = REL::GetTrampoline();
+			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
+			if (!asKnown || tramp.free_size() < 16) {
+				REX::ERROR("first person: her hands on the bike keep a width of view of their own (the game's question at Fallout4.exe+{:X} {}, room {} bytes): with another one than the world's the handlebar is seen twice",
+					site - base, asKnown ? "as expected" : "changed by something else", tramp.free_size());
+				return;
+			}
+			g_originalArmsWidth = reinterpret_cast<CameraWidthFn>(tramp.write_call<5>(site, reinterpret_cast<std::uintptr_t>(&ArmsWidthHook)));
+			REX::INFO("first person: her hands are drawn as wide as the world while they are on the bike (the game's question at Fallout4.exe+{:X}); trampoline room left {} bytes", site - base, tramp.free_size());
+		}
+
+		// once a frame, after her view is placed: are her first-person arms on the bike, riding or putting a core in?
+		void NoteArmsOnBike()
+		{
+			const auto& s = S();
+			const bool  on = (s.fp.on && s.fp.armsOk && !s.fp.pipboy) || (Inserting() && s.insert.ownEyes);
+			if (g_armsOnBike.exchange(on, std::memory_order_relaxed) == on || !on || !g_originalArmsWidth) {
+				return;
+			}
+			if (const auto cam = Camera()) {
+				const float own = g_originalArmsWidth(cam), world = WorldWidth(cam);
+				if (std::abs(own - world) > 0.05f) {
+					REX::INFO("first person: her hands would be drawn {:.1f} deg wide and the world {:.1f}: the world's for both while they are on the bike", own, world);
+				}
+			}
 		}
 
 		// ------------------------------------------------------------------ build 83: held as seated while riding
@@ -10576,6 +10638,7 @@ namespace Driver
 				b = {};
 			}
 			fp.armsOk = fp.armsWrote = false;
+			g_armsOnBike.store(false, std::memory_order_relaxed);  // build 239
 		}
 
 		// ------------------------------------------------------------------ build 80e: the handlebar seen with her arms
@@ -12681,6 +12744,7 @@ namespace Driver
 			UpdateModifyMenu();
 			PlaceFirstPersonView();  // build 79; first, so going back to the view from outside has its pitch back for PlaceRideCamera
 			PlaceRideCamera();       // the bike has moved now
+			NoteArmsOnBike();        // build 239
 		}
 	}
 
@@ -12786,6 +12850,7 @@ namespace Driver
 		InstallLookAfterDrawing();  // build 90
 		InstallPassengerHook();     // build 158
 		InstallStayOutHooks();      // build 238
+		InstallArmsWidthHook();     // build 239
 		Saddlebags::Install();      // build 184
 		MapMarker::Install(&Bike);   // build 110
 		RidePerks::Install();        // build 225

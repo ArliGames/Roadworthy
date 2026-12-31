@@ -35,12 +35,12 @@ namespace REL::OldIDs
 		{ 2194009, 1200959 },  // BGSInventoryInterface::RequestInventoryItem, template
 		{ 2194566, 1330136 },  // GridCellArray::Get, compared
 		{ 2194790, 433996 },  // a texture let go, compared
-		{ 2194796, 820921 },  // Driver.cpp:12503, compared
-		{ 2194797, 1073050 },  // Driver.cpp:12504, compared
-		{ 2194803, 499745 },  // Driver.cpp:12494, compared
-		{ 2194804, 845361 },  // Driver.cpp:12485, compared
-		{ 2194806, 126855 },  // Driver.cpp:12505, compared
-		{ 2194809, 1415367 },  // Driver.cpp:12484, compared
+		{ 2194796, 820921 },  // Driver.cpp:12562, compared
+		{ 2194797, 1073050 },  // Driver.cpp:12563, compared
+		{ 2194803, 499745 },  // Driver.cpp:12553, compared
+		{ 2194804, 845361 },  // Driver.cpp:12544, compared
+		{ 2194806, 126855 },  // Driver.cpp:12564, compared
+		{ 2194809, 1415367 },  // Driver.cpp:12543, compared
 		{ 2194970, 905705 },  // Workshop::FindNearestValidWorkshop, template
 		{ 2195029, 190731 },  // Junk.cpp:65, compared
 		{ 2195187, 330943 },  // Junk.cpp:64, compared
@@ -90,11 +90,11 @@ namespace REL::OldIDs
 		{ 2207810, 688914 },  // TESQuest::GetAliasedRef, compared
 		{ 2212059, 1075623 },  // BSTempEffectDebris::ctor, template
 		{ 2212102, 1439678 },  // Driver.cpp:6687, compared
-		{ 2214660, 119836 },  // Driver.cpp:10105, compared
+		{ 2214660, 119836 },  // Driver.cpp:10163, compared
 		{ 2214742, 858847 },  // PlayerCamera::SetState, template
 		{ 2214960, 392016 },  // MapMarker.cpp:47, compared
 		{ 2219437, 1176757 },  // PowerArmor::ActorInPowerArmor, template
-		{ 2220247, 481248 },  // Driver.cpp:11257, compared
+		{ 2220247, 481248 },  // Driver.cpp:11316, compared
 		{ 2222143, 839690 },  // the HUD: does this one take orders ("Command"), compared
 		{ 2222440, 1163005 },  // SendHUDMessage::ShowHUDMessage, template
 		{ 2222443, 1321764 },  // SendHUDMessage::PushHUDMode, template
@@ -112,21 +112,22 @@ namespace REL::OldIDs
 		{ 2223205, 1274450 },  // GameMenuBase::OnMenuDisplayStateChanged, template
 		{ 2224074, 92696 },  // PipboyMapMenu::UpdateData, compared
 		{ 2224185, 640967 },  // MapMarker.cpp:524, compared
-		{ 2227538, 790315 },  // Driver.cpp:10207, compared
+		{ 2227538, 790315 },  // Driver.cpp:10265, compared
 		{ 2228200, 1527703 },  // BGSNumericIDIndex::SetNumericID, template
 		{ 2228917, 633524 },  // Main: one frame of the game, compared
+		{ 2228974, 378257 },  // , compared
 		{ 2229241, 60360 },  // Driver.cpp:6706, compared
 		{ 2229242, 312656 },  // Driver.cpp:6697, compared
-		{ 2229245, 1335186 },  // Driver.cpp:3194,Driver.cpp:9880, compared
+		{ 2229245, 1335186 },  // Driver.cpp:3194,Driver.cpp:9938, compared
 		{ 2229317, 112638 },  // the game's queue: this one uses or wears an item (step 0x85), compared
 		{ 2229625, 353571 },  // Actor::SetHeading, template
 		{ 2229853, 61215 },  // Driver.cpp:1256, compared
 		{ 2229934, 737625 },  // Actor::Move, template
 		{ 2229968, 1148686 },  // Actor::GetHostileToActor, template
 		{ 2230125, 1368313 },  // Actor::GetPerkRank, template
-		{ 2230148, 46113 },  // Driver.cpp:10139, compared
+		{ 2230148, 46113 },  // Driver.cpp:10197, compared
 		{ 2230668, 526783 },  // bhkPickData::ctor, template
-		{ 2230963, 1147162 },  // Driver.cpp:3167,Driver.cpp:9816, compared
+		{ 2230963, 1147162 },  // Driver.cpp:3167,Driver.cpp:9874, compared
 		{ 2231078, 765218 },  // , compared
 		{ 2231081, 696609 },  // Driver.cpp:8336, compared
 		{ 2231111, 103180 },  // Driver.cpp:7352, compared
@@ -134,9 +135,9 @@ namespace REL::OldIDs
 		{ 2231704, 1446774 },  // AIProcess::SetupSpecialIdle, template
 		{ 2231705, 434460 },  // AIProcess::StopCurrentIdle, template
 		{ 2231738, 1376336 },  // AIProcess::SetActorsDetectionEvent, template
-		{ 2231928, 762942 },  // Driver.cpp:9954, compared
+		{ 2231928, 762942 },  // Driver.cpp:10012, compared
 		{ 2232232, 1234355 },  // , compared
-		{ 2232240, 198921 },  // Driver.cpp:9955, compared
+		{ 2232240, 198921 },  // Driver.cpp:10013, compared
 		{ 2232384, 533106 },  // AIProcess::KnockExplosion, template
 		{ 2233006, 978934 },  // the player's foot placement on the ground, asked for, compared
 		{ 2233056, 922962 },  // PlayerCharacter::GetDifficultyLevel, template
@@ -160,6 +161,8 @@ namespace REL::OldIDs
 		{ 2248271, 533372 },  // Driver.cpp:9344, compared
 		{ 2248355, 1184850 },  // Driver.cpp:9346, compared
 		{ 2248393, 202079 },  // , compared
+		{ 2248398, 1021253 },  // Driver.cpp:9377, compared
+		{ 2248399, 50495 },  // Driver.cpp:9392, compared
 		{ 2248414, 535441 },  // Driver.cpp:9345, compared
 		{ 2248421, 839543 },  // PlayerCamera::QCameraEquals, compared
 		{ 2248608, 1105206 },  // Saddlebags.cpp:275, compared
@@ -189,7 +192,7 @@ namespace REL::OldIDs
 		{ 2267984, 923307 },  // ScrapHeap::Deallocate, template
 		{ 2268244, 537494 },  // BSInputEnableManager::AllocateNewLayer, template
 		{ 2268248, 243830 },  // Driver.cpp:9268, compared
-		{ 2268249, 1027893 },  // Driver.cpp:10176, compared
+		{ 2268249, 1027893 },  // Driver.cpp:10234, compared
 		{ 2268263, 1432984 },  // BSInputEnableManager::EnableUserEvent, template
 		{ 2268265, 1419268 },  // BSInputEnableManager::EnableOtherEvent, template
 		{ 2268272, 659989 },  // BSInputEnableLayer::DecRef, template
@@ -248,7 +251,7 @@ namespace REL::OldIDs
 		{ 2665426, 409811 },  // hkContainerHeapAllocator::Allocator, template
 		{ 2666440, 1412389 },  // the letter behind the names of copies (TableTop.cpp), compared
 		{ 2666498, 1250750 },  // Driver.cpp:6382, compared
-		{ 2666592, 519045 },  // Driver.cpp:12141, compared
+		{ 2666592, 519045 },  // Driver.cpp:12200, compared
 		{ 2698044, 1194835 },  // TES::Singleton, template
 		{ 2698072, 522947 },  // PlayerCharacter::GetPlayerHandle, template
 		{ 2698331, 7491 },  // TaskQueueInterface::Singleton, template
