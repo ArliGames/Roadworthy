@@ -45,6 +45,7 @@ namespace ModifyMenu
 		std::atomic<bool>   g_list{ false };       // the list is to be seen
 		std::atomic<int>    g_flame{ -1 };         // build 193: the flame's colour the player is on in their list, -1 while that isn't open
 		std::atomic<int>    g_line{ -1 };          // the chosen line of the list of parts, -1 while the finishes of one are listed
+		std::atomic<bool>   g_pointer{ false };    // build 243: the mouse's pointer is on the list
 		std::atomic<bool>   g_leaving{ false };    // the player has closed the list: Driver.cpp closes the screen once she's up
 		std::atomic<bool>   g_closing{ false };    // the screen has been told to close (that takes the game a frame or two)
 		std::atomic<bool>   g_noList{ false };     // build 129: it is open, or about to be, only for the quest's repair
@@ -516,7 +517,7 @@ namespace ModifyMenu
 		constexpr double kFinishRight = 353.0;  // in the lists of parts and models: what is on them, or the model's name, ends here, their condition stands at kValueRight
 		constexpr double kChoicesY = 340.1;  // where the first row starts (build 76: in the list of parts too; up to 75 it had seven rows from 325.4)
 		constexpr double kMarkX = 65.7, kMarkSize = 6.9;      // the small square at what is fitted
-		constexpr double kMoreX = 79.6, kMoreUp = 326.0, kMoreDown = 509.7;  // the double arrows when the list goes on
+		constexpr double kMoreX = 79.6, kMoreUp = 326.0, kMoreDown = 509.7, kArrowHeight = 12.1;  // the double arrows when the list goes on
 		constexpr double kHintSize = 18.0, kHintGlyph = 20.0, kHintDown = 41.9, kHintGap = 5.3, kHintSpace = 25.0;  // the buttons, under the window's lower edge
 		constexpr double kHookDown = 19.3, kHookHeight = 32.0, kHookLine = 2.0, kHookArm = 6.2, kHookSpace = 9.2;   // the brackets around them
 		constexpr double kNeedSize = 16.7, kNeedX = 66.0, kNeedBase = 541.7;  // "REQUIRES:" and the boxes under it, two side by side
@@ -555,7 +556,7 @@ namespace ModifyMenu
 		bool AddMore(Movie& a_movie, Value& a_parent, Value& a_shape, double a_y, bool a_up)
 		{
 			constexpr std::array<Point, 6> arrow{ { { 0.0, 1.3 }, { 1.6, 0.0 }, { 6.4, 3.9 }, { 11.2, 0.0 }, { 12.8, 1.3 }, { 6.4, 6.8 } } };
-			constexpr double               step = 5.3, height = 12.1;
+			constexpr double               step = 5.3, height = kArrowHeight;
 			std::vector<Outline>           both(2);
 			for (int i = 0; i < 2; ++i) {
 				for (const auto& p : arrow) {
@@ -664,6 +665,8 @@ namespace ModifyMenu
 				GameMenuBase::OnAddedToMenuStack();
 				held = 0;
 				closeDown = false;
+				pointer = g_pointer = false;
+				pressed = kNothing;
 				if (!Waiting()) {
 					g_order = Order{};
 				}
@@ -691,6 +694,13 @@ namespace ModifyMenu
 					if (seen) {
 						Sound(kSoundShow);
 					}
+				}
+				// build 243: the pointer goes with the list
+				if (const bool on = seen && !g_leaving && !GamepadInUse(); on != pointer) {
+					ShowPointer(on);
+				}
+				if (pointer) {
+					Point();
 				}
 				// what the main thread has done about the last order
 				if (const auto state = g_order.load().state; state == Order::kDone || state == Order::kRefused) {
@@ -728,6 +738,9 @@ namespace ModifyMenu
 				// how build 44 locked itself in): whatever else is going on, the screen can always be closed
 				const std::string_view name{ a_event->QRawUserEvent().c_str() };
 				const bool             down = a_event->QJustPressed(), up = !a_event->QPressed();
+				if (pointer && OnMouse(a_event, down, up)) {
+					return;
+				}
 				const bool             leave = name == "Cancel"sv || name == "Start"sv;
 				if (!g_list && !leave) {
 					held = 0;  // there is no list to move in yet, or any more
@@ -743,11 +756,7 @@ namespace ModifyMenu
 					}
 				} else if (name == "XButton"sv) {  // X and R
 					if (down) {
-						if (part < 0) {
-							Repair();
-						} else {
-							SwitchShine();
-						}
+						Second();
 					}
 				} else if (leave) {  // B and Tab; Start and Esc
 					// on letting go, as the game's menus do: the game itself never sees half a press of the button
@@ -757,13 +766,8 @@ namespace ModifyMenu
 						closeDown = false;
 						if (name == "Start"sv) {
 							AskToClose("Start or Esc");
-						} else if (part >= 0 && g_list) {
-							if (!Waiting()) {
-								Sound(kSoundBack);
-							}
-							Leave();
 						} else {
-							AskToClose("B or Tab");
+							Back("B or Tab");
 						}
 					}
 				}
@@ -790,6 +794,133 @@ namespace ModifyMenu
 			static int WayOf(std::string_view a_name)
 			{
 				return a_name == "Up"sv || a_name == "Forward"sv ? -1 : a_name == "Down"sv || a_name == "Back"sv ? 1 : 0;
+			}
+
+			// Build 243: the mouse, as at the game's workbenches (ExamineMenu.swf, BSScrollingList): the pointer going onto a line chooses it, a click is
+			// Enter, the wheel moves a list that goes on by a line, and the arrows and the buttons under the window can be clicked. What can be under
+			// the pointer: a line of the list by its number, and these.
+			enum Under : int { kNothing = -1, kArrowUp = -2, kArrowDown = -3, kFirstHint = -4 };  // then the other buttons, downwards
+
+			// The game shows its pointer while the topmost menu asks for it. The workbenches have the game switch that by whether a controller is in
+			// use (kUpdateUsesCursor); here it also goes with the list, which isn't there while she gets up and in the quest's repair.
+			void ShowPointer(bool a_on)
+			{
+				pointer = g_pointer = a_on;
+				pressed = kNothing;
+				UpdateFlag(RE::UI_MENU_FLAGS::kUsesCursor, a_on);
+				if (const auto ui = RE::UI::GetSingleton()) {
+					ui->RefreshCursor();
+				}
+				if (a_on) {
+					mouse = { Number(menuObj, "mouseX"), Number(menuObj, "mouseY") };  // where it happens to stand means nothing yet
+				}
+				REX::INFO("modify screen: the mouse's pointer {}", a_on ? "shown" : "gone");
+			}
+
+			int UnderPointer() const
+			{
+				const auto in = [this](double a_x, double a_y, double a_width, double a_height) { return mouse[0] >= a_x && mouse[0] < a_x + a_width && mouse[1] >= a_y && mouse[1] < a_y + a_height; };
+				if (in(kBarX, kChoicesY, kBarWidth, kRows * kRowHeight)) {
+					const int line = first + static_cast<int>((mouse[1] - kChoicesY) / kRowHeight);
+					return line < Count() ? line : kNothing;
+				}
+				if (first > 0 && in(kBarX, kTop + kLine, kBarWidth, kChoicesY - kTop - kLine)) {
+					return kArrowUp;
+				}
+				if (first + kRows < Count() && in(kBarX, kChoicesY + kRows * kRowHeight, kBarWidth, kMoreDown + kArrowHeight - kChoicesY - kRows * kRowHeight)) {
+					return kArrowDown;
+				}
+				for (int i = 0; i < static_cast<int>(hints.size()); ++i) {
+					const auto& h = hints[i];
+					if (h.does && in(h.from, h.top, h.to - h.from, kHookHeight)) {
+						return kFirstHint - i;
+					}
+				}
+				return kNothing;
+			}
+
+			// it chooses only by moving: resting on a line it leaves the keys alone, and a list that opens under it on the line that is fitted
+			void Point()
+			{
+				const Drawing::Point now{ Number(menuObj, "mouseX"), Number(menuObj, "mouseY") };
+				if (std::abs(now[0] - mouse[0]) < 0.5 && std::abs(now[1] - mouse[1]) < 0.5) {
+					return;
+				}
+				mouse = now;
+				if (const int line = UnderPointer(); line >= 0) {
+					Go(line);
+				}
+			}
+
+			// true: a click or the wheel, seen to. The mouse's other buttons are keys like any others: the player may have put Activate on one.
+			bool OnMouse(const RE::ButtonEvent* a_event, bool a_down, bool a_up)
+			{
+				if (*a_event->device != RE::INPUT_DEVICE::kMouse) {
+					return false;
+				}
+				using Button = RE::BS_BUTTON_CODE;
+				const auto button = static_cast<Button>(a_event->idCode);
+				if (button == Button::kWheelUp || button == Button::kWheelDown) {
+					if (a_down) {
+						Scroll(button == Button::kWheelUp ? -1 : 1);
+					}
+					return true;
+				}
+				if (button != Button::kLeftButton) {
+					return false;
+				}
+				if (a_down) {
+					Point();
+					pressed = UnderPointer();
+				} else if (a_up) {  // on letting go, and only where it was pressed
+					Point();
+					if (const int on = std::exchange(pressed, static_cast<int>(kNothing)); on == UnderPointer()) {
+						Click(on);
+					}
+				}
+				return true;
+			}
+
+			void Click(int a_on)
+			{
+				if (a_on >= 0) {
+					if (a_on == row) {
+						Choose();
+					} else {
+						Go(a_on);  // a list has opened under the resting pointer: the second click of a double click must not build something in it
+					}
+				} else if (a_on == kArrowUp || a_on == kArrowDown) {
+					Scroll(a_on == kArrowUp ? -1 : 1);
+				} else if (a_on <= kFirstHint) {
+					switch (hints[kFirstHint - a_on].does) {
+					case 'A':
+						Choose();
+						break;
+					case 'C':
+						Second();
+						break;
+					case 'B':
+						Back("the button under the list clicked");
+						break;
+					}
+				}
+			}
+
+			// what is seen of the list moves by a line; chosen is what is then under the pointer, or what is left in sight
+			void Scroll(int a_by)
+			{
+				const int to = std::clamp(first + a_by, 0, std::max(Count() - kRows, 0));
+				if (to == first || Waiting()) {
+					return;
+				}
+				first = to;
+				const int under = UnderPointer(), line = under >= 0 ? under : std::clamp(row, first, first + kRows - 1);
+				if (line != row) {
+					Go(line);
+				} else {
+					Sound(kSoundMove);
+					Refresh();
+				}
 			}
 
 			// Start and Esc are called "Pause" outside menus, and the game's pause menu handler, first in line, keeps that one
@@ -851,6 +982,8 @@ namespace ModifyMenu
 			{
 				Value       glyph, label;
 				std::string text;
+				char        does{ 0 };  // build 243: for a click: its button, A, B or C (X); 0 = not there
+				double      from{ 0.0 }, to{ 0.0 }, top{ 0.0 };
 			};
 
 			struct NeedRow
@@ -1206,6 +1339,7 @@ namespace ModifyMenu
 					}
 					auto& h = hints[used++];
 					h.text = b.does;
+					h.does = *b.pad;
 					h.glyph.SetMember("text", Value(pad ? b.pad : b.key));
 					h.label.SetMember("text", Value(h.text.c_str()));
 					h.glyph.SetMember("alpha", Value(b.dim ? kDim : 1.0));
@@ -1217,13 +1351,18 @@ namespace ModifyMenu
 					auto& h = hints[i];
 					h.glyph.SetMember("visible", Value(i < used));
 					h.label.SetMember("visible", Value(i < used));
-					if (i < used) {
+					if (i >= used) {
+						h.does = 0;
+					} else {
+						h.from = x;
+						h.top = a_bottom + kHookDown;
 						h.glyph.SetMember("x", Value(x - kGutter));
 						h.glyph.SetMember("y", Value(base - kAscent * (pad ? kHintGlyph : kHintSize)));
 						x += Number(h.glyph, "textWidth") + kHintGap;
 						h.label.SetMember("x", Value(x - kGutter));
 						h.label.SetMember("y", Value(base - kAscent * kHintSize));
 						x += Number(h.label, "textWidth");
+						h.to = x;
 						right = x + kHookSpace;
 						x += kHintSpace;
 					}
@@ -1292,9 +1431,10 @@ namespace ModifyMenu
 				BikeLook::shownModels = now;
 			}
 
-			void Move(int a_by)
+			void Move(int a_by) { Go(std::clamp(row + a_by, 0, Count() - 1)); }
+
+			void Go(int to)
 			{
-				const int to = std::clamp(row + a_by, 0, Count() - 1);
 				if (to != row && !Waiting()) {
 					Sound(kSoundMove);
 					row = to;
@@ -1458,6 +1598,29 @@ namespace ModifyMenu
 				}
 			}
 
+			// X and R
+			void Second()
+			{
+				if (part < 0) {
+					Repair();
+				} else {
+					SwitchShine();
+				}
+			}
+
+			// B and Tab
+			void Back(const char* a_why)
+			{
+				if (part >= 0 && g_list) {
+					if (!Waiting()) {
+						Sound(kSoundBack);
+					}
+					Leave();
+				} else {
+					AskToClose(a_why);
+				}
+			}
+
 			// the chosen line of the list of parts
 			void Repair()
 			{
@@ -1556,6 +1719,9 @@ namespace ModifyMenu
 			float                                    wait{ 0.0f };  // until a held direction moves again, s
 			RE::DIRECTION_VAL                        stick{ RE::DIRECTION_VAL::kNone };
 			bool                                     pad{ false };  // gamepad buttons shown, not keys
+			bool                                     pointer{ false };  // build 243: the mouse's pointer is shown
+			Drawing::Point                           mouse{ 0.0, 0.0 };  // where it was last seen, in the stage's numbers
+			int                                      pressed{ kNothing };  // what it was on as the button went down
 			bool                                     closeDown{ false };
 			bool                                     seen{ false };  // the list is shown
 			bool                                     knowsStart{ false };
@@ -1653,6 +1819,8 @@ namespace ModifyMenu
 	}
 
 	int LookedAt() { return g_open && g_list && !g_leaving ? g_line.load() : -1; }
+
+	bool PointerShown() { return g_open && g_list && !g_leaving && g_pointer; }
 
 	int FlameLookedAt() { return g_open && g_list && !g_leaving ? g_flame.load() : -1; }
 

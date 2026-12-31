@@ -194,10 +194,11 @@ namespace Driver
 		};
 		static_assert(sizeof(CrateRecord) == 36);
 
-		// Build 49: where she is in working on the bike and getting up again. Build 50: she's put in place at once, seen from a fixed place
+		// Build 49: where she is in working on the bike and getting up again. Build 50: she's put in place at once, seen from a fixed place.
+		// Build 242: put there standing, a step from the spot, she kneels down (kDown), the list open meanwhile
 		struct Kneel
 		{
-			enum Phase { kNone, kReady, kStart, kWork, kUp };
+			enum Phase { kNone, kReady, kStart, kDown, kWork, kUp };
 			Phase  phase{ kNone };
 			double since{ 0.0 };     // when this phase began
 			double next{ 0.0 };      // when the animation is asked for again, or she turns the wrench, or goes back from that to working
@@ -208,9 +209,14 @@ namespace Driver
 			bool   bikeLeft{ false };  // she's on the bike's left side
 			double stillFor{ 0.0 };  // since when the animation hasn't had hold of her
 			RE::NiPoint3 spot;       // where she kneels, game units
+			RE::NiPoint3 stand;      // build 242: a step back from it, where she's drawn as she begins to kneel down
+			bool   steps{ false };   // she kneels down from there; false: there's no room for it, she's there kneeling at once
 			float  heading{ 0.0f };  // and which way she faces then
 			RE::NiPoint3 before;     // where she was the frame before
+			double stoodUp{ 0.0 };   // build 241: when she was last asked to stand up from sneaking
 			float  skip{ 0.0f };     // seconds to add to her next animation step
+			float  moved{ 0.0f };    // build 242: how long her animation has run, by the game's clock (slower than ours under Jet, faster in the old game over 60 frames)
+			bool          heldView{ false };   // build 243: there's just the list, with the mouse's pointer on it: the mouse doesn't turn the view
 			bool          fixedView{ false };  // the camera stands at 'eye' and looks along 'look'
 			RE::NiPoint3  eye;
 			RE::NiMatrix3 look;      // rows: its right, forward and up
@@ -2714,7 +2720,7 @@ namespace Driver
 		RE::PlayerCamera* Camera() { return RE::PlayerCamera::GetSingleton(); }
 
 		// The plugin's animations are idles in Roadworthy.esp, played the way scripts play idles.
-		enum class Idle : RE::TESFormID { kWork = 0x806, kTurn = 0x807, kUp = 0x808, kCore = 0x809 };
+		enum class Idle : RE::TESFormID { kWork = 0x806, kTurn = 0x807, kUp = 0x808, kCore = 0x809, kDown = 0x848 };
 
 		RE::TESIdleForm* FindIdle(Idle a_which)
 		{
@@ -11982,6 +11988,7 @@ namespace Driver
 			}
 			if (player) {
 				a_delta += std::exchange(S().kneel.skip, 0.0f);  // build 50: once, when she starts working on the bike
+				S().kneel.moved += a_delta;                      // build 242
 			}
 			g_originalAnimUpdate(a_this, a_delta);
 			if (player && S().fp.on && PipboyView() && std::this_thread::get_id() != S().mainThread && std::this_thread::get_id() == g_gameMainThread) {
@@ -12145,8 +12152,11 @@ namespace Driver
 			return a_rot.IsFinite() && a_pos.IsFinite();
 		}
 
-		// Where she kneels: the engine within reach, on the side of the bike she's on. Needs level ground at the height of the bike's, room
-		// to stand, and nothing between her and it. With the bike itself in between (she's in front of it or behind it) either side will do.
+		// Where she kneels: the engine within reach, on the side of the bike she's on, or on the other one if that won't do. Needs level ground at
+		// the height of the bike's, room to stand, and nothing between that spot and the bike. Build 241: like a workbench of the game's this takes
+		// her there from wherever she can use the prompt. Up to 240 a straight line from her to the spot had to be clear, hip high: a low wall she
+		// looked over was enough for just the list, her standing where she was. And if neither side is level enough, ground that is less so will do.
+		// a_why: why not (if there is a spot after all: what was wrong with those before it)
 		bool FindKneelSpot(const RE::TESObjectREFR* a_bike, std::string& a_why)
 		{
 			auto&       k = S().kneel;
@@ -12163,37 +12173,81 @@ namespace Driver
 			const Vec3  bike = ToMetres(a_bike->GetPosition()) - right * (std::sin(S().parked.stand.Lean()) * 40.0f / kUnitsPerMetre);
 			const Vec3  her = ToMetres(Player()->GetPosition());
 			const float beside = VMath::Dot(her - bike, right) * kUnitsPerMetre;  // + = on its right
-			for (const bool left : { beside < 0.0f, beside >= 0.0f }) {
-				if (left != (beside < 0.0f) && std::abs(beside) > 45.0f) {
-					break;
+			struct Ground
+			{
+				float upright, off;  // the least its slope may stand upright (1 = level), the most it may be higher or lower than the bike's, metres
+			};
+			a_why.clear();
+			for (const auto& need : { Ground{ 0.85f, 0.3f }, Ground{ 0.7f, 0.55f } }) {
+				for (const bool left : { beside < 0.0f, beside >= 0.0f }) {
+					const float side = left ? -72.0f : 72.0f, along = left ? 11.0f : -3.0f;
+					const Vec3  at = bike + (right * side + fwd * along) / kUnitsPerMetre;
+					const auto  not_here = [&](const std::string& a_what) {
+						a_why += std::format("{}{}: {}", a_why.empty() ? "" : "; ", left ? "left" : "right", a_what);
+					};
+					const auto ground = CastRay(at + Vec3{ 0, 0, 1.0f }, at - Vec3{ 0, 0, 1.0f });
+					if (!ground.hit.hit) {
+						not_here("no ground there");
+						continue;
+					}
+					if (ground.hit.normal.z < need.upright || std::abs(ground.hit.point.z - bike.z) > need.off) {
+						not_here(std::format("ground {:+.0f} units off the bike's, slope {:.2f}", (ground.hit.point.z - bike.z) * kUnitsPerMetre, ground.hit.normal.z));
+						continue;
+					}
+					const Vec3 foot = ground.hit.point;
+					if (const auto above = CastRay(foot + Vec3{ 0, 0, 0.1f }, foot + Vec3{ 0, 0, 1.9f }); above.hit.hit) {
+						not_here(std::format("no room to stand there ({})", above.what));
+						continue;
+					}
+					// build 139: the ground is the bottom now; kneeling her head is about 1.1 m up
+					if (const float deep = WaterAt(foot + Vec3{ 0, 0, 0.05f }) - foot.z; deep > 0.7f) {
+						not_here(std::format("the water is {:.2f} m deep there", deep));
+						continue;
+					}
+					const Vec3 engine = bike + fwd * (along / kUnitsPerMetre) + Vec3{ 0, 0, 0.6f };
+					if (const auto way = CastRay(foot + Vec3{ 0, 0, 0.8f }, engine); way.hit.hit) {
+						not_here(std::format("something is between that spot and the bike ({})", way.what));
+						continue;
+					}
+					k.bikeLeft = left;
+					k.spot = ToGame(foot);
+					k.heading = left ? std::atan2(right.x, right.y) : std::atan2(-right.x, -right.y);
+					return true;
 				}
-				const float side = left ? -72.0f : 72.0f, along = left ? 11.0f : -3.0f;
-				const Vec3  at = bike + (right * side + fwd * along) / kUnitsPerMetre;
-				const auto  ground = CastRay(at + Vec3{ 0, 0, 1.0f }, at - Vec3{ 0, 0, 1.0f });
-				if (!ground.hit.hit || ground.hit.normal.z < 0.85f || std::abs(ground.hit.point.z - bike.z) > 0.3f) {
-					a_why = ground.hit.hit ? std::format("ground {:+.0f} units off the bike's, slope {:.2f}", (ground.hit.point.z - bike.z) * kUnitsPerMetre, ground.hit.normal.z) : "no ground there";
-					continue;
-				}
-				const Vec3 foot = ground.hit.point;
-				if (const auto above = CastRay(foot + Vec3{ 0, 0, 0.1f }, foot + Vec3{ 0, 0, 1.9f }); above.hit.hit) {
-					a_why = std::format("no room to stand there ({})", above.what);
-					continue;
-				}
-				// build 139: the ground is the bottom now; kneeling her head is about 1.1 m up
-				if (const float deep = WaterAt(foot + Vec3{ 0, 0, 0.05f }) - foot.z; deep > 0.7f) {
-					a_why = std::format("the water is {:.2f} m deep there", deep);
-					continue;
-				}
-				if (const auto way = CastRay(her + Vec3{ 0, 0, 0.8f }, foot + Vec3{ 0, 0, 0.8f }); way.hit.hit) {
-					a_why = std::format("something is in the way ({})", way.what);
-					continue;
-				}
-				k.bikeLeft = left;
-				k.spot = ToGame(foot);
-				k.heading = left ? std::atan2(right.x, right.y) : std::atan2(-right.x, -right.y);
-				return true;
 			}
 			return false;
+		}
+
+		// Build 242: she kneels down with the game's own movement, which starts with a step: 20.9 units forward and 4.5 to her left. Is there room
+		// for it: can she stand that much back from the spot, and is nothing in between? The step is part of the pose in our copy of the file
+		// (tools\posing\make_kneel_down.py says why), so she herself is on the spot, but for the first moment, in which she still just stands.
+		bool FindStand(std::string& a_why)
+		{
+			auto& k = S().kneel;
+			if (!FindIdle(Idle::kDown)) {
+				a_why = "its idle isn't in Roadworthy.esp";
+				return false;
+			}
+			const Vec3 spot = ToMetres(k.spot);
+			const Vec3 fwd{ std::sin(k.heading), std::cos(k.heading), 0.0f }, right{ std::cos(k.heading), -std::sin(k.heading), 0.0f };
+			const Vec3 at = spot + (right * 4.5f - fwd * 20.9f) / kUnitsPerMetre;
+			const auto ground = CastRay(at + Vec3{ 0, 0, 0.6f }, at - Vec3{ 0, 0, 0.6f });
+			if (!ground.hit.hit || ground.hit.normal.z < 0.7f || std::abs(ground.hit.point.z - spot.z) > 0.25f) {
+				a_why = ground.hit.hit ? std::format("ground {:+.0f} units off the spot's, slope {:.2f}", (ground.hit.point.z - spot.z) * kUnitsPerMetre, ground.hit.normal.z) : "no ground";
+				return false;
+			}
+			const Vec3 foot = ground.hit.point;
+			if (const auto above = CastRay(foot + Vec3{ 0, 0, 0.1f }, foot + Vec3{ 0, 0, 1.9f }); above.hit.hit) {
+				a_why = std::format("no room to stand ({})", above.what);
+				return false;
+			}
+			const Vec3 behind = foot - fwd * 0.25f;  // her back
+			if (const auto way = CastRay(spot + Vec3{ 0, 0, 0.8f }, behind + Vec3{ 0, 0, 0.8f }); way.hit.hit) {
+				a_why = std::format("something is in the way ({})", way.what);
+				return false;
+			}
+			k.stand = ToGame(Vec3{ foot.x, foot.y, spot.z });
+			return true;
 		}
 
 		// Where the camera stands for that (KneelView.h). If something solid is in between, it comes closer along the same line.
@@ -12224,9 +12278,22 @@ namespace Driver
 				dist * kUnitsPerMetre, full * kUnitsPerMetre, wall.hit.hit ? std::format(" (in the way: {}, layer {})", wall.what, wall.layerHit) : std::string{}, fov, Player()->data.angle.x * 57.29578f, off);
 		}
 
+		// build 243: with just the list open her view is the player's own; while the mouse's pointer is on the list it stands still. Switched once each way.
+		void HoldView(bool a_hold)
+		{
+			auto& k = S().kneel;
+			if (k.fixedView || a_hold == k.heldView) {
+				return;
+			}
+			k.heldView = a_hold;
+			const int found = SetViewHandlers(!a_hold);
+			REX::INFO("just the list: the view {} (look controls {}: {})", a_hold ? "stands still for the mouse" : "is the player's again", a_hold ? "off" : "on", found);
+		}
+
 		// forgets it all, the fixed view included; the player can look around again
 		void EndKneel()
 		{
+			HoldView(false);
 			if (S().kneel.fixedView) {
 				SetViewHandlers(true);
 			}
@@ -12269,8 +12336,6 @@ namespace Driver
 				why = "its idles aren't in Roadworthy.esp";
 			} else if (RE::PowerArmor::ActorInPowerArmor(*player)) {
 				why = "she's in power armor";
-			} else if (player->IsSneaking()) {
-				why = "she's sneaking";
 			} else if (player->IsSwimming()) {
 				why = "she's swimming";
 			} else {
@@ -12386,8 +12451,25 @@ namespace Driver
 				const auto d = p - k.spot;
 				return std::format("{:.1f} units and {:.1f} degrees off the spot ({:+.1f} in height)", std::sqrt(d.x * d.x + d.y * d.y), std::abs(WrapAngle(player->data.angle.z - k.heading)) * 57.29578f, d.z);
 			};
+			const auto   gotUp = [&]() {
+				if (AnimationDriven()) {
+					k.stillFor = 0.0;
+				} else if (k.stillFor == 0.0) {
+					k.stillFor = now;
+				} else if (now - k.stillFor > 0.5) {
+					REX::WARN("kneeling: something got her up ({}); {}", off(), repair ? "the repair ends" : "the list stays");
+					if (repair) {
+						FinishKneel("something got her up");
+					} else {
+						EndKneel();
+					}
+					return true;
+				}
+				return false;
+			};
 			switch (k.phase) {
 			case Kneel::kNone:
+				HoldView(ModifyMenu::PointerShown());
 				if (leaving) {
 					FinishKneel("the list was closed");
 				} else if (repair && S().repair.standing && now - S().repair.since >= kRepairSec) {
@@ -12402,12 +12484,21 @@ namespace Driver
 						FinishKneel("closed before she went down");
 						return;
 					}
-					// the player's own view stays until her weapon is away and she has come to a stop
+					// Build 241 (up to 240: just the list): sneaking, she stands up first, as if the sneak key had been pressed (what the game's
+					// SneakHandler does). For the game she stops at once, but her animation takes half a second. Begun in the middle of that, in third
+					// person, kneeling was off its place and getting up didn't come (241's first tests).
+					constexpr double kStandingUp = 0.6;
+					if (player->IsSneaking() && now - k.stoodUp >= kStandingUp) {
+						const auto pc = RE::PlayerControls::GetSingleton();
+						k.stoodUp = now;
+						REX::INFO("kneeling: standing up from sneaking (taken: {})", pc && pc->DoAction(RE::DEFAULT_OBJECT::kActionSneak, RE::ActionInput::ACTIONPRIORITY::kTry));
+					}
+					// the player's own view stays until her weapon is away, she's up from sneaking and has come to a stop
 					const auto  at = player->GetPosition();
 					const float moved = at.GetDistance(std::exchange(k.before, at));
-					if (player->weaponState != RE::WEAPON_STATE::kSheathed || moved > 0.05f) {
+					if (player->weaponState != RE::WEAPON_STATE::kSheathed || player->IsSneaking() || now - k.stoodUp < kStandingUp || moved > 0.05f) {
 						if (passed > 2.5) {
-							ListOnly(moved > 0.05f ? "she doesn't stand still" : "her weapon isn't away");
+							ListOnly(moved > 0.05f ? "she doesn't stand still" : player->IsSneaking() ? "she's still sneaking" : "her weapon isn't away");
 						}
 						return;
 					}
@@ -12424,7 +12515,15 @@ namespace Driver
 					const auto way = k.spot - at;
 					REX::INFO("kneeling: put at the bike's {} side after {:.0f} ms, {:.0f} units away, {:.0f} degrees to turn{}", k.bikeLeft ? "left" : "right", passed * 1000.0,
 						std::sqrt(way.x * way.x + way.y * way.y), std::abs(WrapAngle(player->data.angle.z - k.heading)) * 57.29578f, AnimationDriven() ? "; an animation already had hold of her" : "");
-					player->SetPosition(k.spot, true);
+					if (!why.empty()) {
+						REX::INFO("kneeling: not at the first spot looked at ({})", why);
+					}
+					std::string cramped;
+					k.steps = FindStand(cramped);
+					if (!k.steps) {
+						REX::INFO("kneeling: no room for the step, so she's there kneeling at once ({})", cramped);
+					}
+					player->SetPosition(k.steps ? k.stand : k.spot, true);
 					player->SetHeading(k.heading);
 					QuietCharController();
 					SetKneelView(a_bike);
@@ -12436,10 +12535,15 @@ namespace Driver
 			case Kneel::kStart:
 				if (k.tries > 0 && AnimationDriven()) {
 					REX::INFO("kneeling: the animation began after {:.0f} ms (asked for {} times)", (now - k.since) * 1000.0, k.tries);
-					// The game blends her from standing into it, over half a second, and the wrench comes out at 1.13 s. One long
-					// step instead, so that she's simply there and at work.
-					k.skip = 1.0f;
-					k.phase = Kneel::kWork;
+					// No room to kneel down: the game would blend her from standing into the pose over half a second, and the wrench comes
+					// out at 1.13 s. One long step instead, so that she's simply there and at work.
+					// With room: over that half second, for which our file holds the pose of its end (make_kneel_down.py), to where she stands a step
+					// back and sets out; and she's put on the spot itself. Her bones follow that in the next frame (build 21), the one with the long step.
+					k.skip = k.steps ? 0.55f : 1.0f;
+					if (k.steps) {
+						player->SetPosition(k.spot, true);
+					}
+					k.phase = k.steps ? Kneel::kDown : Kneel::kWork;
 					k.since = now;
 					k.next = now + (repair ? 1.5 : 4.0);
 					if (!leaving && !repair) {
@@ -12448,11 +12552,29 @@ namespace Driver
 				} else if (now - k.since > 1.0) {
 					player->currentProcess->StopCurrentIdle(player, false, false);
 					ListOnly("the animation didn't start");
-				} else if (now >= k.next) {  // coming from first person her body may need a moment
-					PlayKneel(Idle::kWork);
+				} else if (const auto body = player->Get3D(false); now >= k.next && body && !body->GetAppCulled()) {
+					// Coming from first person the game shows her body from outside a moment later, and until then what is asked for goes to her
+					// first-person one. (Up to 241 it was asked for at once, lost, and asked for again after 0.1 s: she was seen standing.)
+					PlayKneel(k.steps ? Idle::kDown : Idle::kWork);
+					k.moved = 0.0f;
 					++k.tries;
 					k.next = now + 0.1;
 				}
+				return;
+			case Kneel::kDown:
+				// Her knee is down now and the file ends at 2.37 s. The game takes half a second from one animation to the next, so the next is asked
+				// for before that, or the file would begin again. The list closed meanwhile: down, and up again.
+				if (gotUp() || k.moved < 1.85f) {
+					return;
+				}
+				REX::INFO("kneeling: she's down after {:.2f} s, {}", passed, off());
+				if (leaving) {
+					break;
+				}
+				PlayKneel(Idle::kWork);
+				k.phase = Kneel::kWork;
+				k.since = now;
+				k.next = now + (repair ? 1.5 : 4.0);
 				return;
 			case Kneel::kWork:
 				if (!k.measured && passed > 0.25) {
@@ -12463,17 +12585,7 @@ namespace Driver
 						root ? root->world.translate.GetDistance(k.eye) : -1.0f, root ? (RE::NiPoint3{ root->world.rotate[1].x - k.look[1].x, root->world.rotate[1].y - k.look[1].y, root->world.rotate[1].z - k.look[1].z }).Length() : -1.0f,
 						pc ? pc->curPlayerVisible * 100.0f : -1.0f);
 				}
-				if (AnimationDriven()) {
-					k.stillFor = 0.0;
-				} else if (k.stillFor == 0.0) {
-					k.stillFor = now;
-				} else if (now - k.stillFor > 0.5) {
-					REX::WARN("kneeling: something got her up ({}); {}", off(), repair ? "the repair ends" : "the list stays");
-					if (repair) {
-						FinishKneel("something got her up");
-					} else {
-						EndKneel();
-					}
+				if (gotUp()) {
 					return;
 				}
 				if (leaving || S().repair.done) {
@@ -12680,6 +12792,7 @@ namespace Driver
 					if (s.kneel.phase != Kneel::kNone) {
 						BreakOffKneel();
 					}
+					HoldView(false);
 					BlockPlayerInput(false);
 				}
 				if (!open) {

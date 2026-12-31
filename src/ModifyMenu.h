@@ -76,6 +76,9 @@ namespace ModifyMenu
 	// build 193: the flame's colour (Flame::Color) the player is on in the list of colours; -1 = that list isn't open
 	int FlameLookedAt();
 
+	// build 243: the mouse's pointer is on the list (no controller in use)
+	bool PointerShown();
+
 	// the player has closed the list; the screen itself stays until Close
 	bool Leaving();
 
