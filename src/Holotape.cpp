@@ -39,9 +39,10 @@ namespace Holotape
 			kEngineValue = 0x840,    // GLOB, build 210: 1 = the engine is louder
 			kOnOffMenu = 0x842,      // TERM, build 211: "Getting On and Off": the mounting animations and how she gets off
 			kEveryValue = 0x843,     // GLOB, build 225: the hours from one recovery to the next, for the menu's Info
+			kCameraValue = 0x849,    // GLOB, build 247: the riding camera: 0 = free, 1 = follow, 2 = steer
 			kHadValue = 0x83E        // GLOB, build 194: 1 = she has been given the tape: its recipe (83D) is offered at the chemistry station
 		};
-		// the settings' lines; of 1 and 2, of 7 and 8, of 9 to 11, of 15 and 16, of 21 and 22, of 25 to 27 and of 28 and 29 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
+		// the settings' lines; of 1 and 2, of 7 and 8, of 9 to 11, of 15 and 16, of 21 and 22, of 25 to 27, of 28 and 29 and of 35 to 37 only the one is shown that says how it is now; picking it goes on to the next. 3 and 4 were the speed boost's (builds 60 to 132)
 		enum Line : std::uint16_t
 		{
 			kDamageIsOn = 1,
@@ -64,6 +65,9 @@ namespace Holotape
 			kRumbleIsLow = 27,      // build 199
 			kEngineIsNormal = 28,  // build 210
 			kEngineIsLoud = 29,
+			kCameraIsFree = 35,    // build 247, in the order they are gone through; 33 and 34 are the main page's
+			kCameraIsFollow = 36,
+			kCameraIsSteer = 37,
 			// 30 opens the menu "Getting On and Off" (build 211); 31 and 32 were "Enemies Hear the Engine", builds 211 to 216
 			// 23 and 24, build 194: on Survival in place of 1 and 2 and of 9 to 11; they only bring a text
 		};
@@ -107,8 +111,10 @@ namespace Holotape
 			kRumbleLow = 1 << 14, // build 199
 			kEngineLoud = 1 << 15, // build 210
 			// 1 << 16 was "Enemies Hear the Engine: OFF", builds 211 to 216: not looked at any more, and not to be used again
+			kCameraFollow = 1 << 17, // build 247; neither of the two = free
+			kCameraSteer = 1 << 18,
 		};
-		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff | kMountOff | kOffPress | kFlameOff | kRumbleOff | kRumbleLow | kEngineLoud;
+		constexpr std::uint32_t kAll = kDamageOff | kGiven | kWeathered | kCoreLow | kCoreNone | kMapOff | kMeterOff | kIconOff | kRiderOff | kMountOff | kOffPress | kFlameOff | kRumbleOff | kRumbleLow | kEngineLoud | kCameraFollow | kCameraSteer;
 
 		std::atomic<std::uint32_t> state{ 0 };  // the menu runs on the interface's thread, the bike on the main one
 		std::atomic<bool>          recovery{ false };
@@ -169,6 +175,9 @@ namespace Holotape
 			}
 			if (const auto value = Find<RE::TESGlobal>(kEngineValue)) {
 				value->value = now & kEngineLoud ? 1.0f : 0.0f;
+			}
+			if (const auto value = Find<RE::TESGlobal>(kCameraValue)) {
+				value->value = now & kCameraSteer ? 2.0f : now & kCameraFollow ? 1.0f : 0.0f;
 			}
 			if (const auto value = Find<RE::TESGlobal>(kHadValue)) {
 				value->value = now & kGiven ? 1.0f : 0.0f;
@@ -241,6 +250,15 @@ namespace Holotape
 						break;
 					case kEngineIsLoud:
 						state &= ~kEngineLoud;
+						break;
+					case kCameraIsFree:
+						state |= kCameraFollow;
+						break;
+					case kCameraIsFollow:
+						state = (state.load() & ~kCameraFollow) | kCameraSteer;
+						break;
+					case kCameraIsSteer:
+						state &= ~(kCameraFollow | kCameraSteer);
 						break;
 					default:
 						return RE::BSEventNotifyControl::kContinue;
@@ -315,6 +333,11 @@ namespace Holotape
 	bool GetsOffOnPress() { return (state.load() & kOffPress) != 0; }
 	bool ExhaustFlame() { return !(state.load() & kFlameOff); }
 	bool LoudEngine() { return (state.load() & kEngineLoud) != 0; }
+	RideCamera::Mode RidingCamera()
+	{
+		const auto now = state.load();
+		return now & kCameraSteer ? RideCamera::Mode::kSteer : now & kCameraFollow ? RideCamera::Mode::kFollow : RideCamera::Mode::kFree;
+	}
 	float ControllerRumble()
 	{
 		const auto now = state.load();
@@ -330,17 +353,18 @@ namespace Holotape
 	std::string Described()
 	{
 		const float use = CoreUse();
-		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}, mounting animations {}, getting off by {}, exhaust flame {}, controller rumble {}, engine sound {}{}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off", MountAnimations() ? "on" : "off", GetsOffOnPress() ? "a press" : "holding", ExhaustFlame() ? "on" : "off", !ControllerRumble() ? "off" : ControllerRumble() < Rumble::kNormal ? "low" : "normal", LoudEngine() ? "loud" : "normal", Survival() ? "; on Survival: damage and core use as they come" : "");
+		return std::format("damage and wear {}, look {}, core use {}, map marker {}, core meter {}, damage icon {}, companion riding {}, mounting animations {}, getting off by {}, exhaust flame {}, controller rumble {}, engine sound {}, riding camera {}{}", Damage() ? "on" : "off", Weathered() ? "weathered" : "clean", use == 0.0f ? "none" : use < 1.0f ? "low" : "normal", OnMap() ? "on" : "off", CoreMeter() ? "on" : "off", DamageIcon() ? "on" : "off", CompanionRides() ? "on" : "off", MountAnimations() ? "on" : "off", GetsOffOnPress() ? "a press" : "holding", ExhaustFlame() ? "on" : "off", !ControllerRumble() ? "off" : ControllerRumble() < Rumble::kNormal ? "low" : "normal", LoudEngine() ? "loud" : "normal", RidingCamera() == RideCamera::Mode::kSteer ? "steer" : RidingCamera() == RideCamera::Mode::kFollow ? "follow" : "free", Survival() ? "; on Survival: damage and core use as they come" : "");
 	}
 
 	int HoursLeft(float a_days)
 	{
 		const float at = recoveredAt.load();
 		const float hours = (a_days - at) * 24.0f;
-		if (at < 0.0f || hours < 0.0f || hours >= static_cast<float>(Distance::RecoveryHours())) {  // below 0: the game's days can't go back, so the count isn't one of this game
+		const int   every = Distance::RecoveryHours(Survival());  // build 246: asked each time, as the difficulty can change
+		if (at < 0.0f || hours < 0.0f || hours >= static_cast<float>(every)) {  // below 0: the game's days can't go back, so the count isn't one of this game
 			return 0;
 		}
-		return std::clamp(static_cast<int>(std::ceil(static_cast<float>(Distance::RecoveryHours()) - hours)), 1, Distance::RecoveryHours());
+		return std::clamp(static_cast<int>(std::ceil(static_cast<float>(every) - hours)), 1, every);
 	}
 
 	void Tell(float a_days, bool a_indoors)
@@ -350,7 +374,7 @@ namespace Holotape
 		if (const auto value = Find<RE::TESGlobal>(kRecoveryValue); value && value->value != shown) {
 			value->value = shown;
 		}
-		const float every = static_cast<float>(Distance::RecoveryHours());
+		const float every = static_cast<float>(Distance::RecoveryHours(Survival()));
 		if (const auto value = Find<RE::TESGlobal>(kEveryValue); value && value->value != every) {  // build 225
 			value->value = every;
 		}

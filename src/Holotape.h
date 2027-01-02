@@ -1,5 +1,7 @@
 #pragma once
 
+#include "RideCamera.h"
+
 #include <cstdint>
 #include <string>
 
@@ -43,12 +45,14 @@ namespace Holotape
 	float ControllerRumble();
 	// Build 210, a player's wish: "Engine Sound", Normal as it comes, or Loud, 4 dB more (Driver.cpp EngineAttenuation)
 	bool LoudEngine();
+	// Build 247, two players' wishes: "Riding Camera", for the view from outside: Free as it comes, Follow or Steer (RideCamera.h)
+	RideCamera::Mode RidingCamera();
 
 	std::string Described();  // all of them as they are now, for the log
 
 	// "Emergency Recovery": build 133, Arli's rule: once every 24 hours of the game's time, and only outdoors (the bike would stand behind a
 	// load door for that long). Days are the game's own count of the days passed.
-	// Build 225: 12 with the perk "Roadside Assistance" (Distance.h, RecoveryHours).
+	// Build 225: 12 with the perk "Roadside Assistance" (Distance.h, RecoveryHours). Build 246: off Survival 2, with the perk 1.
 	int           HoursLeft(float a_days);               // until it can be done again; 0 = now
 	void          Tell(float a_days, bool a_indoors);    // for its menu, which can be opened any time: twice a second
 	bool          TakeRecovery();                        // "Bring the Motorcycle Here" was picked since the last call. The main thread does it once the menu is closed.

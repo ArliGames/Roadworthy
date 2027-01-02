@@ -22,14 +22,15 @@ namespace Distance
 		const char* about;  // in the Pip-Boy
 	};
 	inline constexpr std::array<Kind, kPerks> kKinds{ {
-		{ "Roadside Assistance", 20.0, "New perk: Roadside Assistance. Emergency Recovery is ready again after 12 hours",
-			"You've ridden your motorcycle for 20 miles. Emergency Recovery is ready again after 12 hours instead of 24." },
+		{ "Roadside Assistance", 20.0, "New perk: Roadside Assistance. Emergency Recovery is ready again in half the time",
+			"You've ridden your motorcycle for 20 miles. Emergency Recovery is ready again in half the time." },
 		{ "Rolling Stone", 50.0, "New perk: Rolling Stone. Riding wears your wheels half as fast",
 			"You've ridden your motorcycle for 50 miles. Riding wears its wheels half as fast." },
 	} };
 
 	inline constexpr double kMetresPerMile = 1609.344;
-	inline constexpr int    kRecoveryHours = 24, kRecoveryHoursWithPerk = 12;
+	// Build 246 (a player's wish; Arli: "a lot quicker but only if you aren't on Survival"): 2 hours of the game's time, on Survival the 24 of build 133. The perk halves both
+	inline constexpr int    kRecoveryHours = 2, kRecoveryHoursSurvival = 24;
 	inline constexpr float  kWheelsWithPerk = 2.0f;  // times as far on a set of wheels
 
 	struct Saved
@@ -63,7 +64,11 @@ namespace Distance
 		return kPerks;
 	}
 
-	inline int   RecoveryHours() { return Has(kRoadside) ? kRecoveryHoursWithPerk : kRecoveryHours; }
+	inline int   RecoveryHours(bool a_survival)
+	{
+		const int hours = a_survival ? kRecoveryHoursSurvival : kRecoveryHours;
+		return Has(kRoadside) ? hours / 2 : hours;
+	}
 	inline float WheelLife() { return Has(kRolling) ? kWheelsWithPerk : 1.0f; }
 
 	inline Saved ToSave() { return { metres, had, 0 }; }

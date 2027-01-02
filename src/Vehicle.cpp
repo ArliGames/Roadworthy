@@ -176,6 +176,13 @@ namespace Moto
 		return true;
 	}
 
+	float Vehicle::FullTurnRate() const
+	{
+		const float speed = _cur.vel.Length();
+		const float reduce = 1.0f - (1.0f - _s.steerReduceTo) * Clamp(speed / std::max(_s.steerReduceSpeed, 0.1f), 0.0f, 1.0f);
+		return std::min(speed * std::tan(_s.maxSteerDeg * _parts.steer * (kPi / 180.0f) * reduce) / std::max(_s.wheelbase, 0.1f), _s.maxYawRateDeg * (kPi / 180.0f));
+	}
+
 	float Vehicle::YawRateDeg() const { return _cur.angVel.z * (180.0f / kPi); }
 	float Vehicle::RollDeg() const { return std::asin(Clamp(_cur.rot.ToMat3().Col(0).z, -1.0f, 1.0f)) * (180.0f / kPi); }
 	float Vehicle::PitchDeg() const { return std::asin(Clamp(_cur.rot.ToMat3().Col(1).z, -1.0f, 1.0f)) * (180.0f / kPi); }

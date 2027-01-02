@@ -25,6 +25,7 @@
 #include "Headlight.h"
 #include "Holotape.h"
 #include "HotRodder.h"
+#include "Salvage.h"
 #include "Hooks.h"
 #include "Injector.h"
 #include "KneelView.h"
@@ -38,6 +39,7 @@
 #include "PartsSave.h"
 #include "Passenger.h"
 #include "Ram.h"
+#include "RideCamera.h"
 #include "Smoke.h"
 #include "TailLight.h"
 #include "Tips.h"
@@ -141,6 +143,8 @@ namespace Driver
 		constexpr std::uint32_t kRecordBagsVersion = 1;
 		constexpr std::uint32_t kRecordDistance = 'DIST';  // build 225: how far she has ridden in all, and the perks she has for it (Distance::Saved)
 		constexpr std::uint32_t kRecordDistanceVersion = 1;
+		constexpr std::uint32_t kRecordSalvage = 'SALV';  // build 249: the world's motorcycles she has emptied and when (so many Salvage::Entry); only there if there are any
+		constexpr std::uint32_t kRecordSalvageVersion = 1;
 		constexpr std::uint32_t kRecordFenders = 'FEND';  // build 224: which fenders are on (Fenders::Kind)
 		constexpr std::uint32_t kRecordFendersVersion = 1;
 		constexpr std::uint32_t kRecordFlame = 'FLAM';  // build 192: the flame's colours she has built and the one that burns (Flame::Saved)
@@ -318,6 +322,8 @@ namespace Driver
 			int                      placesHung{ 0 };         // and the things hung on them that aren't bones (each with what is under it)
 			// for the log, once a second
 			std::uint32_t armsPosed{ 0 }, armRewritten{ 0 };
+			std::uint32_t pipShown{ 0 };                      // build 244: how often her first-person Pip-Boy was switched back on,
+			bool          pipNoted{ false };                  //   said once each time the view goes to her eyes
 			int           armsByGame{ 0 };                    // the most bones the game's animation had set since the last write
 			float         handGap{ 0.0f };                    // drawn hands from where they were put (units)
 
@@ -489,20 +495,19 @@ namespace Driver
 				std::uint32_t most{ 0 };      // particles in the whole scene, as far as the game had counted when asked
 				float         share{ 1.0f };  // the least the game let every effect have, 1 = all of it (over 750 particles it is less)
 			} dustCost;
-			// build 73: smoke from a worn engine (UpdateSmoke)
+			// build 73: smoke from a worn engine (UpdateSmoke); steady since build 245
 			struct SmokePoints
 			{
 				RE::NiAVObject* root{ nullptr };
 				RE::NiAVObject* node[2]{};  // the tail pipe's end (riding), beside the engine (parked)
 				bool            found{ false };
 				bool            on[2]{};
-				Smoke::Puffer   puffer;
 				float           thickLeft{ 0.0f };  // seconds of thick smoke left, from the moment the engine broke
-				int             level{ -1 };        // what the log said last: 0 none, 1 worn, 2 thick, 3 a puff now and then
+				int             level{ -1 };        // what the log said last: 0 none, 1 worn, 2 just broken, 3 broken
 				int             from{ -1 };
 				std::uint32_t   onFrames{ 0 };
 				std::uint32_t   frames{ 0 };
-				int             shownByGame{ 0 };
+				int             byGame{ 0 };  // switched by the game, not by us
 			} smoke;
 			// build 76: the headlight (UpdateHeadlight)
 			struct Lamp
@@ -732,6 +737,14 @@ namespace Driver
 				std::uint32_t fadedRoot{ 0 };                      // build 99: frames her root's fade was below full
 				bool          culledLast{ false };
 				double       lastLog{ 0.0 };
+				// build 247: the riding camera's Follow and Steer (RideCamera.h)
+				RideCamera::Follow follow;
+				RideCamera::Steer  steer;
+				bool          compass{ false };        // the game's look is a direction in the world, as with her weapon away
+				bool          hasLeft{ false };        // leftX and leftPitch are the last update's
+				float         leftX{ 0.0f }, leftPitch{ 0.0f };  // the look as it was left: what has changed since, she did
+				float         turned{ 0.0f }, beside{ 0.0f };  // for the log: rad the view was turned by itself, rad the nose points beside the view
+				std::uint32_t lookedFrames{ 0 }, steered{ 0 }, notCompass{ 0 };
 			} cam;
 			std::thread::id mainThread;
 
@@ -3447,6 +3460,43 @@ namespace Driver
 			return in;
 		}
 
+		// Build 247: the bike's directions as the game counts them (RideCamera.h)
+		RideCamera::Bike BikeForCamera()
+		{
+			const auto& v = S().vehicle;
+			const Vec3  nose = v.RenderRotation().ToMat3().Col(1), goes = v.Velocity();
+			return { std::atan2(nose.x, nose.y), std::atan2(goes.x, goes.y), goes.x * nose.x + goes.y * nose.y, std::hypot(goes.x, goes.y) };
+		}
+
+		// The view from outside while it is in use, for Follow and Steer. Its direction is the game's own (freeRotation.x), a direction in the world while
+		// her weapon is away. With the game's setting bUseScreenSpaceMovement off it would go by the way she faces: then the view turns with the bike
+		// anyway, and both are left alone (c.compass, looked at in ComputeRideCamera each frame).
+		RE::ThirdPersonState* ViewFromOutside()
+		{
+			const auto pc = RE::PlayerCamera::GetSingleton();
+			if (!S().riding || !pc || !pc->QCameraEquals(RE::CameraState::k3rdPerson)) {
+				return nullptr;
+			}
+			const auto tps = static_cast<RE::ThirdPersonState*>(pc->currentState.get());
+			return S().cam.active && tps->freeRotationEnabled ? tps : nullptr;
+		}
+
+		// "Riding Camera: Steer": with the gas on and nothing steering, the bike turns to where the view points
+		void SteerByView(Moto::DriveInput& a_input)
+		{
+			auto&      c = S().cam;
+			const auto tps = Holotape::RidingCamera() == RideCamera::Mode::kSteer ? ViewFromOutside() : nullptr;
+			if (!tps || !c.compass || a_input.throttle < 0.05f || a_input.brake > 0.0f || a_input.steer != 0.0f) {
+				c.steer.Reset();
+				return;
+			}
+			const auto& v = S().vehicle;
+			const float heading = BikeForCamera().heading;
+			a_input.steer = c.steer.Step(heading, tps->freeRotation.x, -v.State().angVel.z, v.FullTurnRate());
+			c.beside = RideCamera::Wrap(heading - tps->freeRotation.x);
+			++c.steered;
+		}
+
 		bool MenuBlocksKeys()
 		{
 			const auto ui = RE::UI::GetSingleton();
@@ -3493,7 +3543,7 @@ namespace Driver
 		}
 
 		// The holotape's "Emergency Recovery" (build 61), from any distance, as the bike may be stuck next to her; the only way to bring it
-		// since build 134 (the keys F7 and F8 were for testing). Build 133, Arli's rule: once every 24 hours, only outdoors; it counts only when the bike there was really was moved.
+		// since build 134 (the keys F7 and F8 were for testing). Build 133, Arli's rule: once every 24 hours (build 246: on Survival; else 2), only outdoors; it counts only when the bike there was really was moved.
 		void RecoverBike()
 		{
 			auto&       s = S();
@@ -3926,6 +3976,7 @@ namespace Driver
 					input.loose = s.dust.soft;
 					UpdateCore(frameDt, now, input);
 					const int bits = (input.throttle > 0.5f ? 1 : 0) | (input.brake > 0.5f ? 2 : 0) | (input.steer > 0.5f ? 4 : 0) | (input.steer < -0.5f ? 8 : 0) | (input.rearBrake ? 16 : 0);
+					SteerByView(input);  // build 247; after the line for the log, which is about what is pressed
 					if (bits != s.lastInputBits) {
 						s.lastInputBits = bits;
 						REX::INFO("input: throttle {} brake {} left {} right {}{}", bits & 1 ? 1 : 0, bits & 2 ? 1 : 0, bits & 4 ? 1 : 0, bits & 8 ? 1 : 0, bits & 16 ? " hand brake" : "");
@@ -4157,6 +4208,13 @@ namespace Driver
 				} else {
 					REX::ERROR("co-save: failed to write the fenders");
 				}
+				if (const auto emptied = Salvage::emptied.ToSave(DaysPassed()); !emptied.empty()) {
+					if (a_intfc->WriteRecord(kRecordSalvage, kRecordSalvageVersion, emptied.data(), static_cast<std::uint32_t>(emptied.size() * sizeof(Salvage::Entry)))) {
+						REX::INFO("co-save: salvaged motorcycles written ({})", emptied.size());
+					} else {
+						REX::ERROR("co-save: failed to write the salvaged motorcycles");
+					}
+				}
 				const auto bags = Bags::ToSave();
 				if (a_intfc->WriteRecord(kRecordBags, kRecordBagsVersion, &bags, sizeof(bags))) {
 					REX::INFO("co-save: saddlebags written ({} fitted, built {:X})", Bags::kPairs[bags.fitted].name, bags.built);
@@ -4354,6 +4412,15 @@ namespace Driver
 						Distance::Restore(distance);
 						REX::INFO("co-save: distance read ({:.2f} miles, perks {:X})", Distance::Miles(), Distance::had.load());
 					}
+				} else if (type == kRecordSalvage && version == kRecordSalvageVersion && length % sizeof(Salvage::Entry) == 0 && length / sizeof(Salvage::Entry) <= Salvage::kMost) {
+					std::vector<Salvage::Entry> emptied(length / sizeof(Salvage::Entry));
+					if (a_intfc->ReadRecordData(emptied.data(), length) == length) {
+						for (auto& e : emptied) {
+							e.wreck = a_intfc->ResolveFormID(e.wreck).value_or(0);  // one of an add-on that is gone: left out
+						}
+						Salvage::emptied.Restore(emptied);
+						REX::INFO("co-save: salvaged motorcycles read ({})", emptied.size());
+					}
 				} else if (type == kRecordFenders && version == kRecordFendersVersion && length == sizeof(std::uint32_t)) {
 					std::uint32_t fenders = 0;
 					if (a_intfc->ReadRecordData(&fenders, sizeof(fenders)) == sizeof(fenders)) {
@@ -4426,6 +4493,7 @@ namespace Driver
 			s.lamp = {};
 			Headlight::Reset();  // the Headlamp, switched on: a new game, or a save from before build 76
 			Distance::Restore({});  // from zero: a new game, or a save from before build 225
+			Salvage::emptied.Restore({});  // none: a new game, or a save from before build 249
 			Fenders::Restore(Fenders::kBoth);  // a new game, or a save from before build 224
 			Bags::Reset();  // none: a new game, or a save from before build 185
 			Flame::Reset();  // blue: a new game, or a save from before build 192
@@ -5591,7 +5659,7 @@ namespace Driver
 					s.core.used = 0.0f;
 				}
 				if (auto& m = s.smoke; m.found && m.frames && m.level > 0) {
-					REX::INFO("smoke: puffing {} of {} frames{}", m.onFrames, m.frames, m.shownByGame ? std::format(", the game had switched the smoke points on {} times", m.shownByGame) : "");
+					REX::INFO("smoke: on in {} of {} frames{}", m.onFrames, m.frames, m.byGame ? std::format(", the game had switched the smoke points {} times", m.byGame) : "");
 					m.frames = m.onFrames = 0;
 				}
 				if (auto& d = s.dust; d.found && d.frames) {
@@ -6509,8 +6577,10 @@ namespace Driver
 
 		// ------------------------------------------------------------------ smoke
 		// Build 73: a worn engine smokes (agreed with Arli). Two add-on nodes in the mesh (tools\nifsplit\add_smoke.py) show the
-		// game's dirty exhaust smoke, ADDN 84, the puffs of the workshop generators; how much is in Smoke.h. While she rides it
+		// game's dirty exhaust smoke, ADDN 84, that of the workshop generators and of some robots' broken parts. While she rides it
 		// comes out of the tail pipe, behind her, parked beside the engine. Like the dust, the nodes are only shown and hidden.
+		// Build 245: shown all the time, as the game does on the robots; how bad the engine is shows in the nodes' scale (Smoke.h).
+		// (The Sentry Bots' smoke, ADDN 6, was looked at for it: 3 big puffs a second, so at the bike's size puffs again; this one is 18 small ones.)
 		// The puffs belong to the game's one effect for everybody who uses it and stay where they were let out until they fade,
 		// so hiding a node only stops new ones. The game switches such nodes on when it attaches the bike's area (see the dust),
 		// so what should be off is checked on the node itself.
@@ -6546,40 +6616,43 @@ namespace Driver
 			}
 			const bool broken = BikeWear::Broken(BikeLook::kEngine);
 			m.thickLeft = broken ? std::max(0.0f, m.thickLeft - a_dt) : 0.0f;
-			const float amount = Smoke::Amount(BikeWear::Worn(BikeLook::kEngine), broken, m.thickLeft);
-			const int   level = amount <= 0.0f ? 0 : !broken ? 1 : m.thickLeft > 0.0f ? 2 : 3;
+			const float size = Smoke::Size(BikeWear::Worn(BikeLook::kEngine), broken, m.thickLeft);
+			const int   level = size <= 0.0f ? 0 : !broken ? 1 : m.thickLeft > 0.0f ? 2 : 3;
 			const int   from = s.riding ? 0 : 1;
 			if (level != m.level || (level && from != m.from)) {
 				const float left = std::max(0.0f, 100.0f - BikeWear::Of(BikeLook::kEngine));
 				const auto  what = level == 0 ? std::string("none") :
-				                   level == 1 ? std::format("puffs {:.0f} % of the time", 100.0f * Smoke::Share(amount)) :
-				                   level == 2 ? std::format("all the time for {:.0f} s, the engine just broke", m.thickLeft) :
-				                                std::format("a puff now and then ({:.0f} % of the time), the engine is broken", 100.0f * Smoke::Share(amount));
+				                   std::format("steady, {:.0f} % of its full size{}", 100.0f * size, level == 2 ? std::format(" for {:.0f} s, the engine just broke", m.thickLeft) : level == 3 ? ", the engine is broken" : "");
 				REX::INFO("smoke: {}, engine at {:.1f} %{}", what, left, level ? (from == 0 ? ", from the tail pipe (riding)" : ", beside the engine (parked)") : "");
 				m.level = level;
 				m.from = from;
 			}
-			bool puff = m.puffer.Step(amount, a_dt, Smoke::Draw());
-			if (puff && m.node[from]) {  // build 140: only from above the water (build 139 went by the depth at which the engine dies, deeper since its second test)
-				const Vec3 at = ToMetres(m.node[from]->world.translate);
-				puff = at.z > WaterAt(at, a_ref->GetParentCell());
+			bool smoking = size > 0.0f;
+			if (const auto node = m.node[from]; smoking && node) {
+				const Vec3 at = ToMetres(node->world.translate);
+				smoking = at.z > WaterAt(at, a_ref->GetParentCell());  // build 140: only from above the water (build 139 went by the depth at which the engine dies, deeper since its second test)
+				if (smoking && node->parent && std::abs(node->local.scale - size) > 0.002f) {
+					node->local.scale = size;
+					PropagateWorld(node, node->parent->world, Cfg().renderTranspose);  // the parked bike isn't placed anew by itself
+				}
 			}
 			++m.frames;
-			m.onFrames += puff ? 1 : 0;
+			m.onFrames += smoking ? 1 : 0;
 			for (int i = 0; i < 2; ++i) {
-				const bool want = puff && i == from;
-				if (!m.node[i]) {
+				const bool want = smoking && i == from;
+				const auto node = m.node[i];
+				if (!node) {
 					continue;
 				}
-				if (want != m.on[i]) {
-					m.on[i] = want;
-					m.node[i]->SetAppCulled(!want);
-				} else if (!want && !m.node[i]->GetAppCulled()) {
-					m.node[i]->SetAppCulled(true);
-					if (++m.shownByGame <= 20) {
-						REX::INFO("smoke: the game had switched a smoke point on (its area was attached), off again");
+				// The node itself is asked, never a copy of its state: the game switches them all on as it attaches an area and off as it lets one go
+				// (4FD2A0, 4FD3F0). Up to build 244 the puffs switched ours on again by themselves.
+				if (node->GetAppCulled() == want) {
+					node->SetAppCulled(!want);
+					if (want == m.on[i] && ++m.byGame <= 20) {
+						REX::INFO("smoke: the game had switched a smoke point {} (its area was {}), {} again", want ? "off" : "on", want ? "let go" : "attached", want ? "on" : "off");
 					}
 				}
+				m.on[i] = want;
 			}
 		}
 
@@ -7583,7 +7656,7 @@ namespace Driver
 				BikeWear::Runs() ? "still runs" : "doesn't run until the engine is repaired");
 			ThrowPieces(fresh);
 			if (fresh & (1u << BikeLook::kEngine)) {
-				S().smoke.thickLeft = Smoke::kThickSeconds;  // smokes all the time for a minute
+				S().smoke.thickLeft = Smoke::kThickSeconds;  // at full size for a minute
 			}
 			if (a_say) {
 				SayBroken(fresh);
@@ -8953,6 +9026,8 @@ namespace Driver
 			// she faces. Up to build 25 this was guessed at each mount and could come out wrong when she faced a diagonal.
 			const Vec3 fwd = M.Col(1).Normalized();
 			c.lastFwdZ = fwd.z;
+			c.compass = std::fabs(fwd.z) < 0.98f && std::fabs(RideCamera::Wrap(std::atan2(fwd.x, fwd.y) - a_state->freeRotation.x)) < 0.05f;  // build 247
+			c.notCompass += !c.compass;
 
 			// look-at point: above the bike's ground point, vertical motion smoothed
 			const Vec3 target = ToMetres(bike3D->world.translate) + Vec3{ 0, 0, cfg.camPivotHeightM };
@@ -9154,6 +9229,31 @@ namespace Driver
 			}
 			c.step = had ? (c.pos - before).Length() : 0.0f;
 			c.maxStep = std::max(c.maxStep, c.step);
+		}
+
+		// "Riding Camera: Follow" (build 247): before the game's update works the view out, its direction is turned along with the bike, as a stick
+		// would turn it. Only with that setting: as the mod comes, the view stays where the player left it (Arli).
+		void TurnViewWithBike(float a_delta)
+		{
+			auto&      c = S().cam;
+			const auto tps = Holotape::RidingCamera() == RideCamera::Mode::kFollow ? ViewFromOutside() : nullptr;
+			if (!tps || !c.compass || !c.havePos) {
+				c.follow.Reset();
+				c.hasLeft = false;
+				return;
+			}
+			const float pitch = Player()->data.angle.x + tps->freeRotation.y;
+			const float moved = std::hypot(RideCamera::Wrap(tps->freeRotation.x - c.leftX), pitch - c.leftPitch);
+			const bool  looked = c.hasLeft && moved > 4.0f * RideCamera::kRad * a_delta;  // more than 4 degrees a second
+			c.lookedFrames += looked;
+			const float turn = c.follow.Step(BikeForCamera(), tps->freeRotation.x, looked, a_delta);
+			if (turn != 0.0f) {
+				tps->freeRotation.x = std::remainder(tps->freeRotation.x + turn - 3.1415927f, 6.2831853f) + 3.1415927f;  // 0 to 360 degrees
+			}
+			c.turned += turn;
+			c.leftX = tps->freeRotation.x;
+			c.leftPitch = pitch;
+			c.hasLeft = true;
 		}
 
 		using CamGetTranslationFn = void (*)(const RE::ThirdPersonState*, RE::NiPoint3&);
@@ -9424,6 +9524,43 @@ namespace Driver
 				if (std::abs(own - world) > 0.05f) {
 					REX::INFO("first person: her hands would be drawn {:.1f} deg wide and the world {:.1f}: the world's for both while they are on the bike", own, world);
 				}
+			}
+		}
+
+		// ------------------------------------------------------------------ build 244: the Pip-Boy on the arm that is seen
+		// The mod Full Body First Person shows her outside body in first person, and with no weapon out it switches her first-person
+		// Pip-Boy, suit and hands off. On the bike her first-person hands and sleeves are drawn all the same, over the world, but the
+		// Pip-Boy, which is no skin, keeps to its switch: the one seen was the outside body's, in the world, with the sleeve over it.
+		// So while her first-person arms are on the bike the Pip-Boy on them is switched on, if it is off and the outside one is what
+		// is shown in its place. That mod switches it off anew in every frame, before this, so once isn't enough (tried): this is done
+		// in every frame too, agreed with Arli as the workaround it is. It is only whether that model is drawn: nothing of it is in the
+		// save and nothing is to be put back, as that mod's own state is there again a frame later. Nobody having switched it off, or
+		// somebody having hidden the outside one as well, nothing is done. After NoteArmsOnBike, each frame's update.
+		void ShowPipboyOnArm()
+		{
+			const auto player = Player();
+			if (!player || !g_armsOnBike.load(std::memory_order_relaxed)) {
+				return;
+			}
+			const auto pipboyOf = [&](bool a_firstPerson) -> RE::NiAVObject* {
+				const auto& worn = player->GetBiped(a_firstPerson);
+				return worn ? worn->GetBipObject(RE::BIPED_OBJECT::kPipboy)->partClone.get() : nullptr;
+			};
+			const auto mine = pipboyOf(true);
+			if (!mine || !mine->GetAppCulled()) {
+				return;
+			}
+			const auto body = player->Get3D(false);
+			const auto other = pipboyOf(false);
+			if (!body || body->GetAppCulled() || !other || other->GetAppCulled()) {
+				return;
+			}
+			mine->SetAppCulled(false);
+			auto& fp = S().fp;
+			++fp.pipShown;
+			if (!fp.pipNoted) {
+				fp.pipNoted = true;
+				REX::INFO("first person: the Pip-Boy on her first-person arm is switched off and her outside body's shown instead (another mod's doing): switched on each frame while her arms are on the bike, or her sleeve would cover it");
 			}
 		}
 
@@ -10262,23 +10399,36 @@ namespace Driver
 		constexpr std::uintptr_t kFrameWaitOffset = 0xCEB;
 		using FrameWaitFn = void (*)();
 		FrameWaitFn g_originalFrameWait{ nullptr };
+		FrameWaitFn g_gamesFrameWait{ nullptr };  // only with another mod's call in between
 
+		// Build 248: another mod may have put a call of its own there before us (Afterglow does: a small thing of its own, then the game's wait). Then that
+		// one is called, as it expects, and the game's wait after it: it keeps a flag of its own whether there is anything to wait for, so once the other has
+		// waited it returns at once. So the job threads have come to an end here whatever the other mod does.
 		void AfterFrameWaitHook()
 		{
 			g_originalFrameWait();
+			if (g_gamesFrameWait) {
+				g_gamesFrameWait();
+			}
 			PutOnPendingLook();
 		}
 
 		void InstallLookAfterDrawing()
 		{
 			const std::uintptr_t site = Hooks::Place(2228917, kFrameWaitOffset, 0x6FB);
-			const bool           asKnown = CallsTo(site, REL::ID(2227538).address());
+			const std::uintptr_t wait = REL::ID(2227538).address();
+			const std::uintptr_t other = Hooks::CallOfAnotherMod(site);
+			const bool           asKnown = other || CallsTo(site, wait);
 			auto&                tramp = REL::GetTrampoline();
 			const auto           base = REX::FModule::GetExecutingModule().GetBaseAddress();
 			if (!asKnown || tramp.free_size() < 16) {
 				REX::ERROR("bike look: the moment after the drawing not taken (the frame's wait for the job threads at Fallout4.exe+{:X} {}, room {} bytes): the look is put on in the player's update, as up to build 89",
 					site - base, asKnown ? "as expected" : "changed by something else", tramp.free_size());
 				return;
+			}
+			g_gamesFrameWait = other ? reinterpret_cast<FrameWaitFn>(wait) : nullptr;
+			if (other) {
+				REX::INFO("bike look: the frame's wait for the job threads is called by way of {} here, which is kept: ours comes after it", Hooks::ModNameAt(other));
 			}
 			g_originalFrameWait = reinterpret_cast<FrameWaitFn>(tramp.write_call<5>(site, reinterpret_cast<std::uintptr_t>(&AfterFrameWaitHook)));
 			g_lookAfterDrawing = true;
@@ -10946,6 +11096,7 @@ namespace Driver
 			const float before = player->data.angle.x;
 			fp.on = true;
 			fp.haveLastView = false;
+			fp.pipNoted = false;     // build 244
 			fp.pausedEyeOk = false;  // build 107: until the first placement
 			player->data.angle.x = 0.0f;  // her body level; looking up and down is the view's own while she rides
 			const auto& cfg = Cfg();
@@ -11274,8 +11425,9 @@ namespace Driver
 			REX::INFO("first person: DRAWN against placed: the view's node {:.2f} units (ours {:.3f}), the camera {:.2f}, her body's root turned {:.2f} deg off; changed before drawing: Root {} times, Camera {}",
 				fp.drawnGap, fp.viewGap, fp.drawnView, fp.bodyTurnGap, fp.rootRewritten, fp.camRewritten);
 			if (Cfg().fpArms) {  // build 80
-				REX::INFO("first person: her arms put where her body's are {} times ({} bones{}), then the places of {} of her first-person bones worked out from the Root bone ({} things hung on them); the game's animation had set up to {} of them since the time before; DRAWN hands up to {:.2f} units from where put, arms changed before drawing {} times",
-					fp.armsPosed, fp.armCount, fp.armsFor && !fp.armsOk ? ", NOT as expected: the game's own" : "", fp.placesDone, fp.placesHung, fp.armsByGame, fp.handGap, fp.armRewritten);
+				REX::INFO("first person: her arms put where her body's are {} times ({} bones{}), then the places of {} of her first-person bones worked out from the Root bone ({} things hung on them); the game's animation had set up to {} of them since the time before; DRAWN hands up to {:.2f} units from where put, arms changed before drawing {} times{}",
+					fp.armsPosed, fp.armCount, fp.armsFor && !fp.armsOk ? ", NOT as expected: the game's own" : "", fp.placesDone, fp.placesHung, fp.armsByGame, fp.handGap, fp.armRewritten,
+					fp.pipShown ? std::format("; her Pip-Boy switched on {} times", fp.pipShown) : std::string{});
 			}
 			if (Cfg().fpBars && (fp.bars || fp.barsPlaced)) {  // build 80e
 				REX::INFO("first person: the handlebar's copy placed {} times, wearing {}; DRAWN against the bike's fork up to {:.2f} units and {:.2f} deg; its bound outside her first-person body's (radius {:.1f}) in {} of {} frames",
@@ -11283,7 +11435,7 @@ namespace Driver
 			}
 			fp.barsPlaced = fp.barsDrawn = fp.barsOutside = 0;
 			fp.barsGap = fp.barsTurnGap = fp.bodyRadius = 0.0f;
-			fp.armsPosed = fp.armRewritten = 0;
+			fp.armsPosed = fp.armRewritten = fp.pipShown = 0;
 			fp.armsByGame = 0;
 			fp.handGap = 0.0f;
 			fp.placed = fp.looks = fp.yawGates = fp.pitchLocks = fp.offThread = fp.rootRewritten = fp.camRewritten = 0;
@@ -11955,6 +12107,16 @@ namespace Driver
 				c.lastDist, c.hit ? std::format(" (wall check hit {} layer {} at {:.2f} m)", c.hitWhat, c.hitLayer, c.hitDist) : std::string{}, c.lastZoom, c.zoom0, tps ? tps->freeRotationEnabled : false,
 				tps ? tps->freeRotation.x : 0.0f, tps ? tps->freeRotation.y : 0.0f, c.gameDiff, (c.rootBefore - c.stateT).Length(),
 				c.rootHasParent ? " (root has a parent)" : "", c.rendered, c.maxRendered, c.maxStep);
+			if (const auto mode = Holotape::RidingCamera(); mode != RideCamera::Mode::kFree) {  // build 247
+				const float heading = BikeForCamera().heading * 57.29578f, view = tps ? tps->freeRotation.x * 57.29578f : 0.0f;
+				if (mode == RideCamera::Mode::kFollow) {
+					REX::INFO("riding camera: follow, turned by {:+.0f} deg, she looked about in {} frames; the nose at {:.0f}, the view at {:.0f} deg{}", c.turned * 57.29578f, c.lookedFrames, heading, view, c.notCompass ? std::format("; left alone in {} frames, no free look", c.notCompass) : "");
+				} else {
+					REX::INFO("riding camera: steer, in {} frames, the nose {:+.0f} deg beside the view; the nose at {:.0f}, the view at {:.0f} deg{}", c.steered, c.beside * 57.29578f, heading, view, c.notCompass ? std::format("; left alone in {} frames, no free look", c.notCompass) : "");
+				}
+			}
+			c.turned = 0.0f;
+			c.lookedFrames = c.steered = c.notCompass = 0;
 			if (c.hiddenFade || c.fadedRoot || c.hiddenCulled || c.into1st) {
 				REX::INFO("camera: the game hid the rider: player faded {} frames, her 3D's fade below full {} frames (left to the game); 3D culled {} frames, {} of them two "
 						  "updates in a row (left to the game); zooming into first person {} frames, {} of them on a view no longer in use "
@@ -12847,6 +13009,7 @@ namespace Driver
 				}
 			}
 			S().mainThread = std::this_thread::get_id();
+			TurnViewWithBike(a_delta);  // build 247
 			g_originalUpdate(a_this, a_delta);
 			if (S().riding) {
 				LeaveBikeAtDoor(CrateRef(), "after the game's update");  // build 178
@@ -12858,6 +13021,7 @@ namespace Driver
 			PlaceFirstPersonView();  // build 79; first, so going back to the view from outside has its pitch back for PlaceRideCamera
 			PlaceRideCamera();       // the bike has moved now
 			NoteArmsOnBike();        // build 239
+			ShowPipboyOnArm();       // build 244
 		}
 	}
 
@@ -12908,6 +13072,7 @@ namespace Driver
 		}
 		Holotape::Register();
 		Quest::Register();  // build 122
+		Salvage::Register();  // build 249
 		Saddlebags::Listen();  // build 185
 		Gunfire::Listen();
 		static ActivateSink sink;
@@ -12969,6 +13134,7 @@ namespace Driver
 		RidePerks::Install();        // build 225
 		Quest::Install();            // build 161
 		HotRodder::Install();        // build 214
+		Salvage::Install(&DaysPassed);  // build 249
 
 		if (const auto ser = F4SE::GetSerializationInterface()) {
 			ser->SetUniqueID(kCoSaveID);

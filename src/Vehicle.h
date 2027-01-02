@@ -193,6 +193,8 @@ namespace Moto
 		bool HeldWithThrottle() const { return _held; }
 		// build 190: how far braking with the throttle open has gone over into that: 0 riding .. 1 held at the standstill
 		float Burnout() const { return _burnout; }
+		// build 247: how fast the bike would turn now, steered all the way over (rad/s); only told, as Step works it out
+		float FullTurnRate() const;
 		// Build 202, the hand brake: how far the rear wheel is locked, 0 rolling .. 1 standing still while the bike slides on. With the
 		// throttle open it isn't: the engine keeps the tyre spinning (WheelSpin) and the slide going, but not once the bike stands.
 		float RearLocked() const { return _locked; }

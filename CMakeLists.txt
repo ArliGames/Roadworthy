@@ -12,7 +12,7 @@
 #   cmake --build build --config Release
 
 cmake_minimum_required(VERSION 3.24)
-project(Roadworthy VERSION 1.7.2 LANGUAGES CXX)
+project(Roadworthy VERSION 1.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

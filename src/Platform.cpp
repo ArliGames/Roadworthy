@@ -53,6 +53,22 @@ namespace Platform
 		return slash == std::string::npos ? std::string{} : path.substr(0, slash + 1);
 	}
 
+	void* ModuleAt(std::uintptr_t a_place)
+	{
+		HMODULE mod = nullptr;
+		::GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(a_place), &mod);
+		return mod;
+	}
+
+	std::string FileNameOf(void* a_module)
+	{
+		char              buf[MAX_PATH]{};
+		const DWORD       len = a_module ? ::GetModuleFileNameA(static_cast<HMODULE>(a_module), buf, MAX_PATH) : 0;
+		const std::string path(buf, len);
+		const auto        slash = path.find_last_of("\\/");
+		return slash == std::string::npos ? path : path.substr(slash + 1);
+	}
+
 	bool IniHasKey(const std::string& a_file, const char* a_section, const char* a_key)
 	{
 		char buf[16]{};

@@ -20,6 +20,10 @@ namespace Platform
 	// directory that contains this DLL, with trailing separator
 	std::string PluginDirectory();
 
+	// build 248: the loaded program or DLL an address is in, or nullptr, and its file's name without the folder (empty for none)
+	void*       ModuleAt(std::uintptr_t a_place);
+	std::string FileNameOf(void* a_module);
+
 	// INI helpers (Win32 profile API). Read returns a_default when the key is missing.
 	bool        IniHasKey(const std::string& a_file, const char* a_section, const char* a_key);
 	std::string IniRead(const std::string& a_file, const char* a_section, const char* a_key, const std::string& a_default);
